@@ -1,0 +1,25 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "be",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "$env:Path = \"$env:USERPROFILE\\.laravel\\bin;$env:USERPROFILE\\.cargo\\bin;$env:Path\"; Set-Location be; laravel dev"
+      ],
+      "port": 8000
+    },
+    {
+      "name": "fe",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "Set-Location fe; npm run dev"
+      ],
+      "port": 3000
+    }
+  ]
+}
