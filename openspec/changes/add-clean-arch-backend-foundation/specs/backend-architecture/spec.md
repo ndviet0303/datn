@@ -6,7 +6,7 @@ Backend architecture fixes how the Chợ Dư backend is structured so that every
 
 ### Requirement: Four-layer structure
 
-The backend SHALL organise application code under `be/src/` into four layers: `domain` (entities, value objects, business rules), `application` (use cases, ports, application errors), `infrastructure` (adapters: persistence, hashing, token storage, file storage, clock) and `http` (handlers, input structs, resources, error mapping). Each bounded context that owns data MUST be a submodule with the same name in `domain`, `application` and `infrastructure`; a context that owns no data (the `admin` read models) has no `domain` submodule. `src/routes/` and `src/app.rs` are the composition root. `src/models/` holds persistence records and MUST be treated as part of the infrastructure layer.
+The backend SHALL organise application code under `be/src/` into four layers: `domain` (entities, value objects, business rules), `application` (use cases, ports, application errors), `infrastructure` (adapters: persistence, hashing, token storage, file storage, clock) and `http` (handlers, input structs, resources, error mapping). Each bounded context that owns data MUST be a submodule with the same name in `domain`, `application` and `infrastructure`; a read-model context, which owns no data and only answers queries over other contexts' data (the `admin` dashboard), has an `application` and an `infrastructure` submodule and no `domain` submodule. `src/console/`, `src/events/` and `src/listeners/` are entry points like `src/http/`: code there translates a command, a schedule or an event into use-case calls and follows the rules of the `http` layer. `src/routes/` and `src/app.rs` are the composition root. `src/models/` holds persistence records and MUST be treated as part of the infrastructure layer.
 
 #### Scenario: The reference contexts exist in every layer
 
@@ -19,12 +19,15 @@ Source files SHALL reference only what their layer is allowed to reference; ever
 
 - files under `src/domain/` may reference `crate::domain` and the crates `std`, `core`, `alloc`, `jiff` and `thiserror`;
 - files under `src/application/` may reference `crate::domain`, `crate::application` and, in addition to the crates above, `async_trait` and `tokio`;
-- files under `src/http/` may reference `crate::domain`, `crate::application`, `crate::http` and the single persistence record `crate::models::User`, and MUST NOT reference the framework's database and model APIs;
+- files under `src/http/` may reference `crate::domain`, `crate::application`, `crate::http` and the single persistence record `crate::models::User`, and MUST NOT reference the framework's database and model APIs (`laravel::db`, `laravel::model`), however the import is written;
+- files under the entry points `src/console/`, `src/events/` and `src/listeners/` follow the rule of `src/http/` and may in addition reference `crate::console`, `crate::events` and `crate::listeners`; each of the three directories is checked when it exists;
 - files under `src/infrastructure/` may reference `crate::domain`, `crate::application`, `crate::infrastructure` and `crate::models`; files under `src/models/` may reference `crate::models`; neither may reference `crate::http` or `crate::routes`;
-- inside `domain`, `application` and `infrastructure`, a file of one bounded context may reference another context only when the context map allows that dependency;
-- no file of a layer may leave its layer through `super::` or through an absolute `::` path.
+- between bounded contexts there is one rule. A file of context X may reference context Y only when the context map lists Y for X, and then: from `domain/X` only `crate::domain::Y`; from `application/X` only `crate::domain::Y` and `crate::application::Y`; from `infrastructure/X` only `crate::domain::Y` and `crate::application::Y`, never `crate::infrastructure::Y`. The `shared` modules of `application` and `infrastructure` may be referenced by every context;
+- domain and application code is pure: files under `src/domain/` and `src/application/` MUST NOT read the clock, the file system, the network, the environment or processes (the texts `::now(`, `std::fs`, `std::net`, `std::env`, `std::process`, and in `src/application/` also `tokio::fs`, `tokio::net`, `tokio::process`);
+- an aggregate is rebuilt from stored state only by adapters, domain code and test fakes: the texts `::restore(` and `Snapshot {` MUST NOT occur under `src/http/`, the entry points, or `src/application/` outside files named `fakes.rs`;
+- no file of a layer may leave its layer through `super::`, through an absolute `::` path, through a crate alias (`crate as`), a `#[path` attribute or an `include!`.
 
-The rule MUST be enforced by the automated test `be/tests/architecture.rs`, which needs no database and reports each violation with its file path and the forbidden reference. The test MUST fail when `be/Cargo.toml` gains a dependency that the test has not classified.
+The rule MUST be enforced by the automated test `be/tests/architecture.rs`, which needs no database and reports each violation with its file path and the forbidden reference. The test MUST fail when `be/Cargo.toml` declares a dependency that the test has not classified, whether it is declared as a key of a dependency table or as a table header such as `[dependencies.<name>]`.
 
 #### Scenario: The current tree obeys the rule
 
@@ -98,13 +101,98 @@ The rule MUST be enforced by the automated test `be/tests/architecture.rs`, whic
 
 #### Scenario: An absolute path is detected
 
-- **WHEN** the scanner is given a file under `src/domain/` whose text contains `let now = ::laravel::now();`
+- **WHEN** the scanner is given a file under `src/domain/` whose text contains `use ::laravel::prelude::*;`
 - **THEN** it reports a violation for the leading `::`
 
 #### Scenario: An unclassified dependency fails the check
 
 - **WHEN** `be/Cargo.toml` lists a dependency that the test's dependency table does not contain
 - **THEN** the test `every_dependency_is_classified` fails and names that dependency
+
+#### Scenario: A dependency declared as a table header is detected
+
+- **WHEN** the scanner is given a manifest that contains the headers `[dependencies.rand]` and `[target.'cfg(unix)'.dev-dependencies.fastrand]`
+- **THEN** it reports the unclassified dependencies `rand` and `fastrand`
+
+#### Scenario: An adapter reaching into another context's adapter is detected
+
+- **WHEN** the scanner is given the file `src/infrastructure/shop/shop_review_queries.rs` whose text contains `use crate::infrastructure::identity::account_repository::DbAccountRepository;`
+- **THEN** it reports the forbidden reference `crate::infrastructure::identity`
+
+#### Scenario: A use case may call a use case of a context it depends on
+
+- **WHEN** the scanner is given the file `src/application/shop/submit_shop.rs` whose text contains `use crate::application::identity::show_current_account;`
+- **THEN** it reports no violation
+
+#### Scenario: A crate alias is detected
+
+- **WHEN** the scanner is given a file under `src/http/` whose text contains `use crate as app;`
+- **THEN** it reports the forbidden reference `crate as`
+
+#### Scenario: A path attribute is detected
+
+- **WHEN** the scanner is given a file under `src/domain/` whose text contains `#[path = "../../models/user.rs"]`
+- **THEN** it reports the forbidden reference `#[path`
+
+#### Scenario: An include is detected
+
+- **WHEN** the scanner is given a file under `src/application/` whose text contains `include!("../../models/shop.rs");`
+- **THEN** it reports the forbidden reference `include!`
+
+#### Scenario: A grouped framework database import in a handler is detected
+
+- **WHEN** the scanner is given a file under `src/http/` whose text contains `use laravel::{db, model};`
+- **THEN** it reports the forbidden references `laravel::db` and `laravel::model`
+
+#### Scenario: Reading the clock in the domain is detected
+
+- **WHEN** the scanner is given a file under `src/domain/` whose text contains `let now = jiff::Timestamp::now();`
+- **THEN** it reports the forbidden reference `::now(`
+
+#### Scenario: File access in the domain is detected
+
+- **WHEN** the scanner is given a file under `src/domain/` whose text contains `let text = std::fs::read_to_string(path);`
+- **THEN** it reports the forbidden reference `std::fs`
+
+#### Scenario: Network access in a use case is detected
+
+- **WHEN** the scanner is given a file under `src/application/` whose text contains `let stream = tokio::net::TcpStream::connect(address).await;`
+- **THEN** it reports the forbidden reference `tokio::net`
+
+#### Scenario: Fabricating an aggregate in a handler is detected
+
+- **WHEN** the scanner is given a file under `src/http/` whose text contains `let shop = Shop::restore(snapshot);`
+- **THEN** it reports the forbidden reference `::restore(`
+
+#### Scenario: Building a snapshot in a use case is detected
+
+- **WHEN** the scanner is given the file `src/application/shop/approve_shop.rs` whose text contains `let snapshot = ShopSnapshot { version: 0, ..shop.snapshot() };`
+- **THEN** it reports the forbidden reference `Snapshot {`
+
+#### Scenario: Test fakes may restore aggregates
+
+- **WHEN** the scanner is given the file `src/application/shop/fakes.rs` whose text contains `Shop::restore(ShopSnapshot { version: 1, ..shop.snapshot() })`
+- **THEN** it reports no violation
+
+#### Scenario: A console command reaching into infrastructure is detected
+
+- **WHEN** the scanner is given the file `src/console/expire_reservations.rs` whose text contains `use crate::infrastructure::shop::shop_repository::DbShopRepository;`
+- **THEN** it reports the forbidden reference `crate::infrastructure`
+
+#### Scenario: A listener may reference events
+
+- **WHEN** the scanner is given the file `src/listeners/mod.rs` whose text contains `use crate::events::ExampleEvent;`
+- **THEN** it reports no violation
+
+#### Scenario: A listener using the framework's database API is detected
+
+- **WHEN** the scanner is given a file under `src/listeners/` whose text contains `use laravel::db;`
+- **THEN** it reports the forbidden reference `laravel::db`
+
+#### Scenario: A missing entry-point directory is not a failure
+
+- **WHEN** the scan of the `console` entry point runs below a base directory that has no `src/console`
+- **THEN** it reports no violation and does not fail
 
 #### Scenario: The check runs without a database
 
@@ -113,7 +201,7 @@ The rule MUST be enforced by the automated test `be/tests/architecture.rs`, whic
 
 ### Requirement: Ports and adapters
 
-Every dependency of a use case on something outside the process's memory (database, password hashing, token storage, file storage, the clock) SHALL be replaceable: every use case MUST run in a unit test with an in-memory substitute for each such dependency, without a database, a network or an application instance, and each adapter MUST be replaceable in an HTTP feature test without changing a handler or a use case. Every bounded context MUST access its persistence through repository ports.
+Every dependency of a use case on something outside the process's memory (database, password hashing, token storage, file storage, the clock) SHALL be replaceable: every use case MUST run in a unit test with an in-memory substitute for each such dependency, without a database, a network or an application instance, and each adapter MUST be replaceable in an HTTP feature test without changing a handler or a use case. Every bounded context that owns data MUST access its persistence through repository ports; a read-model context MUST access data through query ports that return plain values.
 
 #### Scenario: A use case runs against in-memory substitutes
 
@@ -146,7 +234,7 @@ The backend SHALL test each layer at its own level: domain rules with plain unit
 
 ### Requirement: Documented conventions, context map and glossary
 
-`be/AGENTS.md` SHALL describe the architecture for whoever works on the backend next. It MUST contain exactly these second-level headings, in this order: `## Project Layout`, `## Commands`, `## Conventions`, `## Bounded Contexts`, `## Glossary`, `## Skills`. "Conventions" MUST state the four layers, the dependency rule and the command that checks it, the port/adapter and error conventions and the per-layer test conventions. "Bounded Contexts" MUST list the eight contexts (identity, shop, inventory, marketplace, reservation, feedback, forecast, admin) with each context's responsibility and allowed dependencies. "Glossary" MUST map English code identifiers to the Vietnamese UI terms of the design, one identifier per row. "Skills" MUST contain the sentence "Where a skill conflicts with the Conventions above (repositories, policies, `fills`, model-bound authorization), the Conventions win." The file MUST NOT contain any of these phrases of the previous version: "no speculative repositories", "keep a model's factory and policy in the same file", "authorization hooks", "`#[policy]` structs, and permission checks".
+`be/AGENTS.md` SHALL describe the architecture for whoever works on the backend next. It MUST contain exactly these second-level headings, in this order: `## Project Layout`, `## Commands`, `## Conventions`, `## Bounded Contexts`, `## Glossary`, `## Skills`. "Conventions" MUST state the four layers and the entry points, the dependency rule and the command that checks it, the port/adapter and error conventions, the concurrency conventions (`version` for conflicts between human edits, atomic conditional commands for contended counters, the unit-of-work port for a write to two aggregates), the per-layer test conventions, and one bullet each that starts with "To add a context:" and "To add a read-model context:". "Bounded Contexts" MUST list the eight contexts (identity, shop, inventory, marketplace, reservation, feedback, forecast, admin) with each context's responsibility and allowed dependencies. "Glossary" MUST map English code identifiers to the Vietnamese UI terms of the design, one identifier per row. "Skills" MUST contain the sentence "Where a skill conflicts with the Conventions above (repositories, policies, `fills`, model-bound authorization), the Conventions win." The file MUST NOT contain any of these phrases of the previous version: "no speculative repositories", "keep a model's factory and policy in the same file", "authorization hooks", "`#[policy]` structs, and permission checks".
 
 #### Scenario: The section headings are in place
 
@@ -175,5 +263,10 @@ The backend SHALL test each layer at its own level: domain rules with plain unit
 
 #### Scenario: A new context can be started from the document
 
-- **WHEN** a later change adds the `inventory` context
-- **THEN** `be/AGENTS.md` names the directories to create, the reference slice to copy from and the commands to verify with
+- **WHEN** a reader searches the "Conventions" section of `be/AGENTS.md` for the bullet that starts with "To add a context:"
+- **THEN** that bullet names the directories `src/domain/<context>/`, `src/application/<context>/` and `src/infrastructure/<context>/`, the `shop` context as the reference slice, and the commands `cargo test` and `cargo clippy --all-targets`
+
+#### Scenario: A read-model context can be started from the document
+
+- **WHEN** a reader searches the "Conventions" section of `be/AGENTS.md` for the bullet that starts with "To add a read-model context:"
+- **THEN** that bullet names the directories `src/application/<context>/` and `src/infrastructure/<context>/`, states that there is no `src/domain/<context>/`, and names query ports in `ports.rs` that return plain structs

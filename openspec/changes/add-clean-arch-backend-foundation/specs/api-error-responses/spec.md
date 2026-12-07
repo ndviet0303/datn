@@ -27,6 +27,8 @@ Every error response of a route under `/api` SHALL be a JSON object with a strin
 
 A request refused because of its input SHALL receive status `422` with a JSON object holding `message` and `errors`, where `errors` maps each offending field name to a non-empty array of messages. A business rule violated inside the domain or a use case and a transport-level validation failure MUST produce this same shape, keyed by the request field the client has to correct.
 
+Wherever a field rule of any capability counts characters, a character is one Unicode scalar value (the Vietnamese letter "ế" is one character), and text is counted after trimming unless the rule says otherwise.
+
 #### Scenario: Transport validation fails
 
 - **WHEN** a client posts to `POST /api/auth/register` without `name`
@@ -73,13 +75,15 @@ Statuses that the framework produces before a handler runs are outside this list
 #### Scenario: Conflict with the current state
 
 - **WHEN** an admin approves a shop that is already verified, sending its current `version`
-- **THEN** the response status is `409` and `message` is "Only a shop that is pending review can be reviewed."
+- **THEN** the response status is `409` and `message` is "The shop has nothing waiting for review."
 
 ### Requirement: Order of checks
 
 The system SHALL check every request to a protected route under `/api` in this fixed order and answer with the first failure: (1) authentication, `401`; (2) transport validation of the request body — presence, type and coarse size of each field —, `422`; (3) the role of the account, `403`; (4) existence and state of the addressed resource, `404` or `409`; (5) business rules on the submitted values, `422`. A public route (registration, log in) starts at step 2.
 
-Two outcomes are decided before this order applies. A path that matches no route answers `404` without authentication. A protected route whose `{shop}` segment is not a number addresses nothing: it answers `401` without a token and otherwise `404`, whatever the account's role and whatever the body holds. The throttle of the public authentication endpoints (registration, log in) answers `429` before step 2 (capability `account-access`).
+Two outcomes are decided before this order applies. A path that matches no route answers `404` without authentication. A protected route whose `{shop}` segment is not a number addresses nothing: it answers `401` without a token and otherwise `404`, whatever the account's role and whatever the body holds. The throttle of the public authentication endpoints (registration, log in) answers `429` before step 2 (capability `account-access`). The per-e-mail limit of log in needs a validated `email`, so it answers `429` after step 2 and before the credentials are checked.
+
+The boundary between step 2 and step 5 is the same for every endpoint. Step 2 (transport validation) covers only: the presence of a required field; its type (text, number, integer, calendar date, file); a coarse length cap per text field, which is never lower than the field's business limit; and, for an uploaded file, its size and the type determined from its bytes. Every other rule of a field — an exact length after trimming, a format, a numeric range, an order between two fields, a date relative to today — is a business rule of step 5. Each capability lists the caps of its fields next to its field rules. A consequence: an account that fails step 3 or step 4 receives `403`, `404` or `409` even when a submitted value also violates a business rule, but receives `422` when a submitted value fails transport validation.
 
 #### Scenario: Authentication is checked before the body
 
@@ -101,6 +105,21 @@ Two outcomes are decided before this order applies. A path that matches no route
 - **WHEN** a shop owner who already has a shop posts a submission that passes transport validation but has `closes_at` earlier than `opens_at`
 - **THEN** the response status is `409`
 
+#### Scenario: The role is checked before a business rule
+
+- **WHEN** a `buyer` account posts a shop submission whose `name` has 121 characters and is otherwise valid to `POST /api/shop`
+- **THEN** the response status is `403`
+
+#### Scenario: A file of an unsupported type is a transport failure
+
+- **WHEN** a `buyer` account posts a shop submission whose `certificate` file is plain text to `POST /api/shop`
+- **THEN** the response status is `422` and `errors.certificate` is a non-empty array
+
+#### Scenario: The state is checked before an over-long reason
+
+- **WHEN** an admin posts a `reason` of 501 characters and the current `version` to the rejection endpoint of a verified shop that has nothing awaiting review
+- **THEN** the response status is `409` and `message` is "The shop has nothing waiting for review."
+
 ### Requirement: Internal failures do not leak details
 
 A failure of something the application depends on (the database, the file store) SHALL produce status `500`. Outside debug mode the body's `message` MUST be "Server Error" and MUST NOT contain the underlying error text.
@@ -113,7 +132,7 @@ A failure of something the application depends on (the database, the file store)
 
 ### Requirement: Success response conventions
 
-Successful responses under `/api` SHALL follow these conventions: creating a resource responds `201` with the created resource; reading or changing a resource responds `200` with the resource as a bare JSON object; a list responds `200` with `{ "data": [...] }`; an action with nothing to return responds `204` with an empty body. Dates MUST be `YYYY-MM-DD` strings, instants MUST be RFC 3339 UTC strings, times of day MUST be `HH:MM` strings, and absent optional values MUST be JSON `null` (the key stays present).
+Successful responses under `/api` SHALL follow these conventions: creating a resource responds `201` with the created resource; reading or changing a resource responds `200` with the resource as a bare JSON object; the one exception is authentication, where registration (`201`) and log in (`200`) respond with `{ "user": <account>, "token": <string> }` because the token is not part of the account resource; a list responds `200` with `{ "data": [...] }`; an action with nothing to return responds `204` with an empty body. Dates MUST be `YYYY-MM-DD` strings, instants MUST be RFC 3339 UTC strings, times of day MUST be `HH:MM` strings, and absent optional values MUST be JSON `null` (the key stays present).
 
 #### Scenario: Creation
 

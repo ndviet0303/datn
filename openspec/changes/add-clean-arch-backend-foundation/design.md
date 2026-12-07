@@ -20,8 +20,11 @@ Framework facts this design relies on were read from the version-matched docs an
 - `laravel::Error::new(status, error)` assigns a status to any `std::error::Error`; `InvalidInput` renders `422` with `{ "message", "errors": { field: [..] } }` for API requests (`<fw-docs>\errors.md:113-165`, `:256-275`). Every request to a route of the `api` group receives errors as JSON (`<fw-docs>\errors.md:330`), and with `APP_DEBUG=false` failure messages are replaced by "Server Error" (`<fw-docs>\errors.md:39`).
 - File storage: the `local` disk is private (`storage/app/private`, `<fw-docs>\filesystem.md:30-63`); `laravel::storage::disk("local")` returns a `laravel::Result<Disk>` with `get`, `put`, `delete` (`<fw-docs>\filesystem.md:178-300`, `:357-374`, `:466-476`); `storage::fake("local")` replaces it in tests (`<fw-docs>\filesystem.md:497-532`). A multipart form may be up to 16 MB by default (`<fw-docs>\requests.md:363`). File rules `mimes` and `image` look at the file's bytes, and `max_kilobytes(n)` accepts a file of exactly `n` kilobytes (`<fw-docs>\validation.md:1457-1471`).
 - Database: a bulk `update!` over a filtered query returns the number of affected rows (`<fw-docs>\models.md:1336-1375`); `db::transaction(async |_| { .. })` takes a closure returning `laravel::Result<T>` and returns the closure's error unchanged (`<fw-docs>\queries.md:908-921`); `db::is_unique_violation(&error)` recognises a unique-constraint violation (`<fw-docs>\database.md:685-717`); the schema builder has `table.check(name, condition)` (`<fw-docs>\schema.md:427-445`) and `restrict_on_delete()` (`<fw-docs>\schema.md:370-398`); `table.timestamp` is a PostgreSQL `timestamp` that the framework writes in UTC (`<fw-docs>\schema.md:148`).
-- `laravel::config().app.env` is an `Environment` with `is_production()`; an unset `APP_ENV` means production, tests run as `testing` (`<fw-docs>\configuration.md:42-66`).
-- `Throttle` counts guests by IP address and authenticated users by user id, with a token bucket (`<fw-docs>\rate-limiting.md:29-74`).
+- `laravel::config().app.env` is an `Environment` (`Local`, `Testing`, `Staging`, `Production`, `Other`); an unset `APP_ENV` means production, tests run as `testing` (`<fw-docs>\configuration.md:42-66`). An application setting of its own is a struct that derives `laravel::config::Section` with `#[env("NAME")]` fields; it needs no registration (the framework finds derived sections anywhere in the `app` crate), an `Option<T>` field is `None` when the variable is missing or empty, and it is read with `laravel::config().section::<T>()` (`<fw-docs>\configuration.md:164-229`; `laravel-rust-core-0.2.0\src\config\env.rs:107-125`, `config\mod.rs:119-136`). A test changes one variable with an application factory: `app::testing::configure().with_env("NAME", "value").create()` and `#[laravel::test(app = factory)]` (`<fw-docs>\configuration.md:259-279`).
+- `Throttle` counts guests by IP address and authenticated users by user id, with a token bucket (`<fw-docs>\rate-limiting.md:29-74`). Own code limits a key with `laravel::rate_limit::attempt(&key, Limit::per_minute(n)).await??`; the outer `Result` reports cache errors, the inner one is `Err(TooManyAttempts)` when throttled, and `??` in a handler "produces the same `429` response as `Throttle`" (`<fw-docs>\rate-limiting.md:207-225`). Behind a reverse proxy the client address is only correct after `middleware.trust_proxies([..])` in `src/app.rs` (`<fw-docs>\deployment.md:101`).
+- CORS is the config file `be/src/config/cors.rs`: paths `api/*`, any origin, no credentials, and `exposed_headers: Vec::new()` (`:13`). `exposed_headers` is a `Vec<HeaderName>` (`laravel-rust-core-0.2.0\src\config\cors.rs:50`, `<fw-docs>\routing.md:683-720`); the middleware writes `Access-Control-Expose-Headers` on every non-preflight response of a matching path (`<fw-http>\http\middleware\cors.rs:110-137`). `laravel::http::header` is the `http` crate's `header` module (`laravel-rust-0.2.0\src\http.rs:29-33`), so the name is built with `laravel::http::header::HeaderName::from_static("x-shop-version")` (`http-1.6.0\src\header\name.rs:1240`).
+- A migration may run raw SQL with `tx.query(sql).statement().await?` (`<fw-docs>\migrations.md:143-163`). The schema builder has `table.boolean(..)`, mapped to `bool` in a model (`<fw-docs>\schema.md:140`, `:168`, `:238`); a boolean column is compared with `.eq(true)` (`<fw-docs>\queries.md:719`).
+- In tests a response header is read with `response.header("name") -> Option<&str>` (`laravel-rust-0.2.0\src\testing\response.rs:117`); `laravel::testing::prelude::*` re-exports the application prelude (with `ToSpan`), the request traits, `InteractsWithDatabase` and `json!` (`laravel-rust-0.2.0\src\testing\prelude.rs:19-24`). Transport rule `max_length` counts `chars()` (`<fw-http>\validation\text.rs:30`).
 - Policy methods take the framework user first and a model only "if applicable" (`<fw-docs>\authorization.md:34`); policies are not bound to models.
 - `laravel::time` re-exports `jiff` 1.x types (`Timestamp`, `civil::Date`, `civil::Time`); `be/Cargo.lock` already locks `jiff 1.1.0`, `sha2 0.11.3`, `hex 0.4.3`, `thiserror 2.0.21`. `async-trait` is not locked yet.
 - A `#[laravel::test]` without an `Application` parameter is a plain unit test with no application and no database (`<fw-docs>\testing.md:57-96`). Tests with `Application` need PostgreSQL and a user that may `CREATE DATABASE` (`<fw-docs>\testing.md:746-778`). Database assertions are methods of `app` and are awaited: `app.assert_database_has("shops", json!({ .. })).await` (`<fw-docs>\testing.md:841-866`).
@@ -45,9 +48,11 @@ Product sources: the owner's design-system artifact "Chợ Dư" (screens by role
 - E-mail verification, password reset, token refresh, "log out everywhere", account deletion, changing an account's role.
 - Creating an admin account in production (Open Questions).
 - The "tạm nghỉ bán" switch on the shop profile, shop suspension, PostGIS.
-- A review history (who decided what, earlier certificates), per-account rate limits, pruning of expired tokens.
-- Domain events, an outbox, a cross-aggregate unit-of-work port (introduced by the first change that needs them).
-- A Cargo workspace split.
+- A review history (who decided what, earlier certificates), pruning of expired tokens, a sweep of orphaned certificate files.
+- An admin action that moves a shop out of `verified` (Open Questions).
+- Domain events, an outbox, and code for the unit-of-work port or for atomic conditional commands: D6 fixes both as conventions, the first change that needs one writes it.
+- `trust_proxies` in `src/app.rs` (owner action before deployment).
+- A Cargo workspace split (considered in D1, not adopted).
 
 ## Decisions
 
@@ -59,19 +64,29 @@ Three candidates were compared for this product (eight contexts, one developer, 
 |---|---|---|---|
 | Shape | Modules per context; handlers call `#[model]` structs and plain action functions; rules live on models, in handlers and in pure functions | Four layers; domain has no framework types; use cases depend on ports; adapters implement ports; handlers only translate | A for CRUD-like contexts; domain + ports only in rule-heavy contexts (pricing, reservation, forecast) |
 | Fit with the framework | Best: this is what the docs, the bundled skills and `be/AGENTS.md:29-31` describe | Against the grain: `#[policy]`, `fills = Model`, `unique(Model::col)`, route model binding, `#[derive(Status)]` are given up outside the infrastructure layer | Mixed |
-| Files per feature | 1–2 | 5–7 (entity, use case, port, adapter, record, handler, resource) plus record↔entity mapping | Varies by context |
-| Rules testable without a database | Partly: rules written as pure functions are; rules on `#[model]` methods and in handlers need the application. Nothing keeps a rule pure | Yes, by construction (domain and use-case tests are plain unit tests) | Only in the rule-heavy contexts |
-| Enforceable by a mechanical check | Context-to-context imports only | Layer and context imports, by a source scan (D3) — a convention check, weaker than a compiler boundary | Hard: the rule differs per context |
+| Files touched by one new endpoint (measured on this slice, see below) | 5 to 6 | 9 to 16 | Varies by context |
+| Rules testable without a database | Partly: rules written as pure functions are; rules on `#[model]` methods and in handlers need the application. A pure `rules` module per context could be kept free of `laravel` by the same source scan as D3, so purity is checkable under A as well — for that module only | Yes, by construction (domain and use-case tests are plain unit tests) | Only in the rule-heavy contexts |
+| Enforceable by a mechanical check | Context-to-context imports, and the purity of a `rules` module | Layer, context and purity rules, by a source scan (D3) — a convention check, weaker than a compiler boundary | Hard: the rule differs per context |
 | Exposure to framework 0.x churn | Whole codebase | Outer layers only; `identity` stays partly framework-bound (`User`, the guard) | Partial |
 | Tooling | Docs, skills and upgrade guide apply as written | Bundled skills contradict the conventions; the upgrade skill does not cover the custom layers | Both problems, per context |
 | Consistency for pattern-copying executors | One pattern | One pattern | Two patterns and a judgement call per feature |
+| Query capability | Full: joins, eager loading, aggregates and pagination straight from the query builder in the handler or action | Every read shape is a port method plus an adapter query plus a mapping; the review queue of this slice joins three queries in memory (D10) because the port returns aggregates. Read-heavy screens need query ports that return plain rows (D14, read-model recipe) | Full in CRUD contexts |
+| Transactions and locking | `db::transaction` and `lock_for_update` wherever needed | The repository call is the transaction boundary; a write to two aggregates needs a unit-of-work port, a contended counter needs an atomic conditional command on a port (D6). Both are conventions here, not yet exercised by code | Mixed |
+| Schedule risk for one developer | Lowest: the thesis' own subject (inventory, marketplace, reservation, forecast) starts immediately | Highest: this foundation and its 39 tasks come before the first feature of the thesis' subject, and every later endpoint costs about twice the files; a slip here delays all three modules | Medium |
 | Cost for a solo developer | Lowest | Highest | Medium |
 
 **Chosen: B**, by the owner. What B buys here: business rules of pricing, reservation and forecast are unit-testable in milliseconds without PostgreSQL by construction; the framework (0.2, pre-1.0) is confined to `infrastructure`, `http`, `models`, `routes` and `app.rs`; one uniform pattern for every context; a dependency rule that a test can check and a committee can read.
 
+**Measured file counts.** Counted on this slice, for one endpoint added to an existing context:
+
+- An endpoint that reuses existing ports (rejecting a shop, once approval exists) touches 9 files: `domain/shop/aggregate.rs`, `domain/shop/error.rs`, the new use-case file, `application/shop/mod.rs`, `application/shop/error.rs`, the new handler file, `http/handlers/admin/mod.rs`, `routes/api.rs` and the feature-test file. Under A the same endpoint touches 5: the model file, the handler file, the handlers `mod.rs`, `routes/api.rs`, the test file.
+- An endpoint that also needs a new port capability, a column and a response field (the certificate renewal of this change) touches 16: the nine kinds above plus `ports.rs`, `fakes.rs`, the adapter, `mapping.rs`, the record, a migration and the resource. Under A it touches 6 (model, migration, handler, handlers `mod.rs`, routes, test).
+
+So B costs between 1.8 and 2.7 times the files of A per endpoint; most of the extra files are small, but each one is a place where an executor can drift.
+
 **What B costs, stated honestly**:
 
-- roughly three times the files of A for the same feature, and hand-written mapping between persistence records and entities;
+- 9 to 16 files per endpoint against 5 to 6 under A (measured above), and hand-written mapping between persistence records and entities;
 - two validation passes (transport rules on input structs, business rules in the domain);
 - the framework conveniences listed in the table are given up outside the infrastructure layer;
 - the bundled skills (`writing-laravel-rust-apps`, `auth-and-authorization`, `database-and-models`) teach the opposite style, so every agent session has to be told that `be/AGENTS.md` wins (D14);
@@ -81,13 +96,25 @@ Three candidates were compared for this product (eight contexts, one developer, 
 - trait-object ports need `async-trait` (one heap allocation per port call, irrelevant at this scale);
 - CRUD-only contexts (`feedback`) will carry ceremony they do not strictly need.
 
-The framework's own advice — keep stateless logic as plain `pub async fn` and reserve the container for trait contracts (`<fw-docs>\container.md`) — is kept: use cases are plain functions, only ports go through the container.
+**What the framework advises, quoted in full.** `<fw-docs>\container.md:28`: "Reserve the container for types that hold configuration, external clients, shared state, or a trait contract you want to swap in tests. Stateless domain logic, such as placing an order or building an export, doesn't need an empty struct registered as a singleton. Write plain `pub async fn` functions in a module such as `src/orders.rs` instead, and call your models, helpers such as `laravel::mail::to(..)`, or `laravel::resolve` directly from them." B follows the first half (use cases are plain `pub async fn`, nothing but trait contracts goes through the container) and departs from the second on purpose: use cases do not call models or helpers directly, and every adapter is exactly the "empty struct registered as a singleton" the passage warns about, justified only by the clause "a trait contract you want to swap in tests". The framework's advice, read as a whole, is alternative A.
 
-Not chosen: A, which is the cheaper option and would also allow pure rule functions, but leaves it to discipline whether a rule stays free of the database, and gives the thesis no checkable layer rule. C, because "which pattern does this feature get" is exactly the decision an executor must not have to make.
+**Not chosen**
+
+- **A**, the cheaper option. With the scan of D3 pointed at a `rules` module per context, A would also keep the pricing, reservation and forecast rules pure and unit-testable; what it does not give is a layer rule for everything else (handlers and actions may mix rules, queries and transport) and a single shape for every feature. Whether that difference is worth 1.8 to 2.7 times the files is the owner's call, and the owner made it.
+- **C**, because "which pattern does this feature get" is exactly the decision an executor must not have to make.
+- **B with a Cargo workspace** (`domain` and `application` as library crates, `app` keeping everything else). This is a real alternative: the two inner layers contain no singleton, migration, seeder or route, so nothing the framework discovers in the crate named `app` (`<fw-docs>\events.md:88`, `<fw-docs>\packages.md:30`) would have to move, and the compiler would then enforce what D3 only scans for — a `domain` crate without `laravel-rust` in its manifest cannot import it under any alias, `#[path]` or `include!`. Its costs: three manifests and a workspace root to keep in step with the framework's `jiff` major; `#[cfg(test)]` fakes of the application crate are invisible to the `app` crate's own unit tests, so they would have to become a `testing` feature or a fourth crate; the scan is still needed for the rules a crate boundary cannot express (context-to-context references inside one crate, `http` not reaching `infrastructure`, purity, `restore`); and how `laravel dev`, `laravel make:*` and `refresh_database()` behave with a workspace root above `be/` is not documented and was not tried. It is not adopted in this change because the single crate needs no tooling experiment before the first feature, and because the move is mechanical later: the allow-lists of D3 already keep `domain` and `application` free of everything a separate crate would forbid, so the directories can be lifted into crates without touching their code. The owner may ask for that move in a later change.
 
 ### D2. Bounded-context map and ubiquitous language
 
-Eight contexts. `identity` is the shared kernel: every context may use its `AccountId` and `Role`. Beyond that, a context may import the domain types of the contexts listed under "May depend on" and nothing else from them; cross-context reads beyond identifiers go through a port owned by the consuming context.
+Eight contexts. `identity` is the shared kernel: every context may use its `AccountId` and `Role`. Between contexts there is **one rule**, and check 2 of D3 enforces exactly it. Context X may reference context Y only when Y is listed for X under "May depend on", and then only this much of Y:
+
+| Code of X in | may reference of Y |
+|---|---|
+| `domain/X` | `crate::domain::Y` |
+| `application/X` | `crate::domain::Y`, `crate::application::Y` (Y's use cases, ports and their input/output types) |
+| `infrastructure/X` | `crate::domain::Y`, `crate::application::Y` — never `crate::infrastructure::Y` |
+
+What follows from it: X *writes* Y's data only by calling a use case of Y (from X's use case); X *reads* Y's data either through Y's use cases and ports, or, inside an adapter of X, by querying Y's persistence records directly (`crate::models` is not divided by context); X never calls an adapter of Y. The `shared` modules (`application/shared`, `infrastructure/shared`) may be referenced by every context.
 
 | Context (module) | UI area | Responsibility | May depend on |
 |---|---|---|---|
@@ -95,16 +122,19 @@ Eight contexts. `identity` is the shared kernel: every context may use its `Acco
 | `shop` | Hồ sơ quán · Duyệt quán · Trang quán | Shop profile, food-safety certificate, verification lifecycle; later: "tạm nghỉ bán", suspension | `identity` |
 | `inventory` | Kho | Item catalogue with categories, batches with expiry, stock movements (nhập, xuất, hủy), day closing (made / sold / discarded / leftover) | `identity`, `shop` |
 | `marketplace` | Chợ dư · Cấu hình giá | Surplus listings of portions, pickup window, time-based discount within the platform's band per category, browsing nearby listings | `identity`, `shop`, `inventory` |
-| `reservation` | Giữ chỗ · Đơn của tôi · quét mã | Reserving portions at a locked price, pickup code, handover, expiry and cancellation | `identity`, `marketplace` |
-| `feedback` | Đánh giá · Khiếu nại | Reviews and complaints about completed reservations, complaint handling | `identity`, `reservation`, `shop` |
-| `forecast` | Dự đoán | Next-day quantity suggestion per item from day-closing history, low-data flag, forecast vs actual | `identity`, `inventory` |
-| `admin` | Tổng quan hệ thống | Cross-context read models for the platform dashboard only; owns no write model and has no `domain` module | reads all |
+| `reservation` | Giữ chỗ · Đơn của tôi · quét mã | Reserving portions at a locked price, pickup code, handover, expiry and cancellation | `identity`, `shop`, `marketplace` |
+| `feedback` | Đánh giá · Khiếu nại | Reviews and complaints about completed reservations, complaint handling; the reviews and the rating summary shown on a shop's page | `identity`, `shop`, `reservation` |
+| `forecast` | Dự đoán | Next-day quantity suggestion per item from day-closing history and from what was sold through the marketplace, low-data flag, forecast vs actual | `identity`, `shop`, `inventory`, `marketplace`, `reservation` |
+| `admin` | Tổng quan hệ thống | Read-model context: cross-context read models for the platform dashboard only; owns no data and has no `domain` module (D14, read-model recipe) | reads all |
+
+The table is acyclic: `identity` ← `shop` ← `inventory` ← `marketplace` ← `reservation` ← `feedback`; `forecast` and `admin` only read and nothing depends on them.
 
 Clarifications that later changes must follow:
 
 - **"admin" means two things.** The `admin` *context* holds read models only. The URL prefix `/api/admin` and the directory `src/http/handlers/admin/` group endpoints by *audience* (the admin role); the code behind such an endpoint belongs to the context that owns the data. Shop verification is in `shop`, discount bands in `marketplace`, complaint handling in `feedback`.
 - **`inventory` does not read `reservation`.** Per the design's close-day card ("Chốt cuối ngày"), the numbers "đã bán" and "hủy" are entered by the shop owner with two steppers and the leftover is computed (made − sold − discarded). Whether confirming a pickup also writes a stock movement is an Open Question for the inventory and reservation changes.
-- **Adapters and other contexts' tables.** An adapter that implements a port owned by context X may *read* the persistence records of the contexts X may depend on (here: `DbShopReviewQueries` of `shop` reads `User` rows for the owner's name and e-mail). It MUST NOT write them and MUST NOT call another context's adapter. Writes to another context's data go through that context's use cases.
+- **Who owns each cross-context read model.** "Sold through the marketplace per item and day", the forecast's second input, is owned by `forecast`: a query port of `forecast` whose adapter reads the reservation, listing and item records. `inventory` stays unaware of sales. The reviews and the rating summary on a shop's page are owned by `feedback` (an endpoint of `feedback` addressed by shop id); `shop` and `marketplace` never read `feedback`, and the client composes the shop page from one endpoint per owning context. Platform-wide dashboard figures are owned by `admin`.
+- **Adapters and other contexts' tables.** Under the one rule above, an adapter of context X may *read* the persistence records of the contexts X may depend on (here: `DbShopReviewQueries` of `shop` reads `User` rows for the owner's name and e-mail). It MUST NOT write them and MUST NOT call another context's adapter.
 
 Glossary (one code identifier per row ↔ Vietnamese UI term):
 
@@ -121,6 +151,8 @@ Glossary (one code identifier per row ↔ Vietnamese UI term):
 | `VerificationStatus::Pending` | Chờ duyệt | shop | |
 | `VerificationStatus::Verified` | Đã xác minh | shop | |
 | `VerificationStatus::Rejected` | Bị từ chối | shop | |
+| `ReviewKind::Shop` | — (an entry of the "Duyệt quán" queue) | shop | A pending shop awaiting its review; JSON value `shop` |
+| `ReviewKind::CertificateRenewal` | — (the design has no screen for it yet) | shop | A verified shop whose replacement certificate awaits review; JSON value `certificate_renewal` |
 | `approve_shop` | Duyệt quán | shop | Use case |
 | `reject_shop` | Từ chối | shop | Use case |
 | `Item` | Mặt hàng | inventory | Screen "Danh mục mặt hàng" is the item catalogue |
@@ -157,25 +189,32 @@ Glossary (one code identifier per row ↔ Vietnamese UI term):
 
 ### D3. One crate; layers are modules; the rule is an allow-list checked by a source-scan test
 
-Layers are modules of the existing `app` crate, not workspace crates. Reason: the framework discovers `#[singleton]` services, seeders and migrations inside the application crate named `app` (`be/Cargo.toml:9-10`), and the `laravel` CLI and the test harness (`be/src/testing.rs`) assume one crate rooted at `be/`. A workspace would let the compiler enforce the rule but would fight all of those. The test below is a convention check on source text: cheaper than a workspace and weaker than a compiler boundary (Risks).
+Layers are modules of the existing `app` crate, not workspace crates (the workspace alternative and why it is not adopted are in D1). The test below is a convention check on source text: cheaper than a crate boundary and weaker than one (Risks lists what it cannot see).
 
-The rule (an arrow means "may reference"): `http → application → domain`, `infrastructure → application → domain`, `routes`/`app.rs` → everything. `be/tests/architecture.rs` reads every `.rs` file under a layer directory and reports everything that is **not on the layer's allow-list**:
+The rule (an arrow means "may reference"): `http → application → domain`, `infrastructure → application → domain`, entry points like `http`, `routes`/`app.rs` → everything. `be/tests/architecture.rs` reads every `.rs` file under a layer directory and reports everything that is **not on the layer's allow-list**:
 
 | Files under | `crate::X` allowed for X in | Extern crates allowed | Extra |
 |---|---|---|---|
-| `src/domain/` | `domain` | `jiff`, `thiserror` (plus `std`, `core`, `alloc`) | context rule |
-| `src/application/` | `domain`, `application` | `jiff`, `thiserror`, `async_trait`, `tokio` | context rule |
-| `src/http/` | `domain`, `application`, `http`, `models` | every classified dependency | the only allowed item of `crate::models` is `User`; the texts `laravel::db` and `laravel::model` are forbidden |
+| `src/domain/` | `domain` | `jiff`, `thiserror` (plus `std`, `core`, `alloc`) | context rule; purity |
+| `src/application/` | `domain`, `application` | `jiff`, `thiserror`, `async_trait`, `tokio` | context rule; purity; no aggregate fabrication outside `fakes.rs` |
+| `src/http/` | `domain`, `application`, `http`, `models` | every classified dependency | the only allowed item of `crate::models` is `User`; no `laravel::db`, no `laravel::model`; no aggregate fabrication |
+| `src/console/`, `src/events/`, `src/listeners/` (entry points) | `domain`, `application`, `http`, `models`, `console`, `events`, `listeners` | every classified dependency | the same three extras as `src/http/` |
 | `src/infrastructure/` | `domain`, `application`, `infrastructure`, `models` | every classified dependency | context rule |
 | `src/models/` | `models` | every classified dependency | — |
 
-Five checks, each on the whole file text (comments and strings included; this is intentional — no parser):
+**Entry points.** `src/console/` (commands, schedules), `src/events/` and `src/listeners/` are where later jobs live (reservation expiry, the nightly forecast). They are entry points like `src/http/`: they translate a trigger into use-case calls, receive ports as `Inject<dyn Port>`, and obey the `http` allow-list plus references among themselves (the scaffold's `src/listeners/mod.rs:3` already imports `crate::events::ExampleEvent`). Each of the three directories is scanned when it exists; a missing one is not an error.
 
-1. **Crate modules.** Every path that starts with `crate::` is flattened, including grouped imports (`crate::{a::B, c::{D, E}}` gives `a::B`, `c::D`, `c::E`). Its first segment must be on the layer's list, otherwise the needle is `crate::<segment>`. In `src/http/`, a path whose first segment is `models` must have `User` as its second segment, otherwise the needle is `crate::models::<second segment>` (this catches `ShopRecord`, `UserFactory`, `*` and `self`).
-2. **Contexts.** In `domain`, `application` and `infrastructure` the first directory below the layer root is the file's context. A path `crate::<layer>::<other>` where `<other>` is a context name different from the file's context, different from `shared`, and not in the file context's row of the table below is reported as `crate::<layer>::<other>`.
+Nine checks, each on the whole file text (comments and strings included; this is intentional — no parser):
+
+1. **Crate modules.** Every path that starts with `crate::` is flattened, including grouped imports (`crate::{a::B, c::{D, E}}` gives `a::B`, `c::D`, `c::E`). Its first segment must be on the layer's list, otherwise the needle is `crate::<segment>`. In `src/http/` and the entry points, a path whose first segment is `models` must have `User` as its second segment, otherwise the needle is `crate::models::<second segment>` (this catches `ShopRecord`, `UserFactory`, `*` and `self`).
+2. **Contexts** (the one rule of D2). In `domain`, `application` and `infrastructure` the first directory below the layer root is the file's context X. A path `crate::<module>::<Y>` with `<module>` one of `domain`, `application`, `infrastructure` and `<Y>` a context name is reported as `crate::<module>::<Y>` unless Y is X, or Y is `shared`, or Y is in X's row of the table below and `<module>` is not `infrastructure`. So `crate::infrastructure::<Y>` is accepted only for Y = X and Y = `shared`.
 3. **`super::`.** The longest run of consecutive `super::` in the file must not exceed the file's module depth below the layer root (`mod.rs` of the layer root has depth 0, `shop/mod.rs` depth 1, `shop/aggregate.rs` depth 2); the needle is the run itself, e.g. `super::super`. Inside a nested `mod tests` this is stricter than necessary; write a `crate::` path there instead.
-4. **Extern crates.** Every dependency of `be/Cargo.toml` is listed in the test's `DEPENDENCIES` table (package name, identifier in code). For `domain` and `application`, an identifier that is not allowed and occurs as a path root (`ident::`, not preceded by an identifier character or `:`) or directly after `use ` / `extern crate ` is reported with the needle `<ident>`. The test `every_dependency_is_classified` fails when `Cargo.toml` declares a dependency that the table does not list, so a new crate cannot stay unclassified.
+4. **Extern crates.** Every dependency of `be/Cargo.toml` is listed in the test's `DEPENDENCIES` table (package name, identifier in code). For `domain` and `application`, an identifier that is not allowed and occurs as a path root (`ident::`, not preceded by an identifier character or `:`) or directly after `use ` / `extern crate ` is reported with the needle `<ident>`. The test `every_dependency_is_classified` fails when `Cargo.toml` declares a dependency that the table does not list — as a key of a `[dependencies]`, `[dev-dependencies]` or `[build-dependencies]` table (also under `[target.….…]`), or as a table header `[dependencies.<package>]` of any of those forms — so a new crate cannot stay unclassified.
 5. **Absolute paths.** A `::` that starts a path (the character before it is not an identifier character, `>` or `:`, and an identifier character follows) is reported with the needle `leading ::`.
+6. **Escapes.** In every scanned layer the texts `crate as`, `#[path` and `include!` are reported with themselves as the needle: each of them reaches another module without a `crate::` path the scan could read.
+7. **Framework database API.** In `src/http/` and the entry points, every path that starts with `laravel::` is flattened like a `crate::` path; a first segment `db` or `model` is reported as `laravel::db` or `laravel::model`. This catches `laravel::db::transaction`, `use laravel::{db, model};` and `use laravel::model::create;` alike.
+8. **Purity.** In `src/domain/` and `src/application/` the texts `::now(`, `std::fs`, `std::net`, `std::env` and `std::process` are reported with themselves as the needle; in `src/application/` also `tokio::fs`, `tokio::net` and `tokio::process`. Time reaches these layers only as a value or through the `Clock` port, whose methods are called as `clock.now()` and `clock.today()` (no `::now(` in the text).
+9. **Aggregate fabrication.** In `src/http/`, the entry points and `src/application/` — there with the exception of files named `fakes.rs` — the texts `::restore(` and `Snapshot {` are reported with themselves as the needle. `Shop::restore(ShopSnapshot { .. })` stays available to adapters (`src/infrastructure/`), to the domain's own tests and to the test fakes; a use case or a handler obtains a `Shop` only from a port.
 
 Context table for check 2 (D2 "May depend on"; `shared` is `application/shared` and `infrastructure/shared`):
 
@@ -186,9 +225,9 @@ Context table for check 2 (D2 "May depend on"; `shared` is `application/shared` 
 | `shop` | `identity` |
 | `inventory` | `identity`, `shop` |
 | `marketplace` | `identity`, `shop`, `inventory` |
-| `reservation` | `identity`, `marketplace` |
-| `feedback` | `identity`, `reservation`, `shop` |
-| `forecast` | `identity`, `inventory` |
+| `reservation` | `identity`, `shop`, `marketplace` |
+| `feedback` | `identity`, `shop`, `reservation` |
+| `forecast` | `identity`, `shop`, `inventory`, `marketplace`, `reservation` |
 | `admin` | all of the above |
 
 Reference implementation (copy verbatim; `std` only, no `laravel` import; when the compiler rejects a line, correct that line without changing a function signature or a rule — the synthetic tests below are the acceptance criteria):
@@ -204,6 +243,9 @@ enum Layer {
     Domain,
     Application,
     Http,
+    Console,
+    Events,
+    Listeners,
     Infrastructure,
     Models,
 }
@@ -230,14 +272,26 @@ const CONTEXTS: &[(&str, &[&str])] = &[
     ("shop", &["identity"]),
     ("inventory", &["identity", "shop"]),
     ("marketplace", &["identity", "shop", "inventory"]),
-    ("reservation", &["identity", "marketplace"]),
-    ("feedback", &["identity", "reservation", "shop"]),
-    ("forecast", &["identity", "inventory"]),
+    ("reservation", &["identity", "shop", "marketplace"]),
+    ("feedback", &["identity", "shop", "reservation"]),
+    ("forecast", &["identity", "shop", "inventory", "marketplace", "reservation"]),
     (
         "admin",
         &["identity", "shop", "inventory", "marketplace", "reservation", "feedback", "forecast"],
     ),
 ];
+
+/// Refused in every scanned layer: each reaches another module without a `crate::` path.
+const ESCAPES: &[&str] = &["crate as", "#[path", "include!"];
+
+/// Refused in the domain and the application layer: clock, file, network, environment, process.
+const IMPURE: &[&str] = &["::now(", "std::fs", "std::net", "std::env", "std::process"];
+
+/// Refused in the application layer in addition to `IMPURE`.
+const IMPURE_RUNTIME: &[&str] = &["tokio::fs", "tokio::net", "tokio::process"];
+
+/// Refused where an aggregate may only come from a port.
+const FABRICATION: &[&str] = &["::restore(", "Snapshot {"];
 
 impl Layer {
     fn root(self) -> &'static str {
@@ -245,6 +299,9 @@ impl Layer {
             Layer::Domain => "src/domain",
             Layer::Application => "src/application",
             Layer::Http => "src/http",
+            Layer::Console => "src/console",
+            Layer::Events => "src/events",
+            Layer::Listeners => "src/listeners",
             Layer::Infrastructure => "src/infrastructure",
             Layer::Models => "src/models",
         }
@@ -255,6 +312,9 @@ impl Layer {
             Layer::Domain => &["domain"],
             Layer::Application => &["domain", "application"],
             Layer::Http => &["domain", "application", "http", "models"],
+            Layer::Console | Layer::Events | Layer::Listeners => {
+                &["domain", "application", "http", "models", "console", "events", "listeners"]
+            }
             Layer::Infrastructure => &["domain", "application", "infrastructure", "models"],
             Layer::Models => &["models"],
         }
@@ -265,12 +325,22 @@ impl Layer {
         match self {
             Layer::Domain => Some(&["jiff", "thiserror"]),
             Layer::Application => Some(&["jiff", "thiserror", "async_trait", "tokio"]),
-            Layer::Http | Layer::Infrastructure | Layer::Models => None,
+            _ => None,
         }
     }
 
     fn has_contexts(self) -> bool {
         matches!(self, Layer::Domain | Layer::Application | Layer::Infrastructure)
+    }
+
+    /// Layers that translate a trigger (a request, a command, an event) into use-case calls.
+    fn is_entry_point(self) -> bool {
+        matches!(self, Layer::Http | Layer::Console | Layer::Events | Layer::Listeners)
+    }
+
+    /// Directories an application does not have to contain.
+    fn is_optional(self) -> bool {
+        matches!(self, Layer::Console | Layer::Events | Layer::Listeners)
     }
 }
 
@@ -293,7 +363,7 @@ fn violations(layer: Layer, path: &str, text: &str) -> Vec<String> {
         .and_then(|context| CONTEXTS.iter().find(|(name, _)| *name == context))
         .map(|(_, allowed)| *allowed);
 
-    for reference in crate_paths(text) {
+    for reference in paths_from(text, "crate") {
         let Some(module) = reference.first().map(String::as_str) else {
             continue;
         };
@@ -304,14 +374,15 @@ fn violations(layer: Layer, path: &str, text: &str) -> Vec<String> {
             continue;
         }
         if module == "models" {
-            if layer == Layer::Http && second != Some("User") {
+            if layer.is_entry_point() && second != Some("User") {
                 needles.insert(format!("crate::models::{}", second.unwrap_or("")));
             }
             continue;
         }
         if let (Some(context), Some(may_reference), Some(other)) = (context, may_reference, second) {
             let is_context = CONTEXTS.iter().any(|(name, _)| *name == other);
-            let allowed = other == context || other == "shared" || may_reference.contains(&other);
+            let own = other == context || other == "shared";
+            let allowed = own || (module != "infrastructure" && may_reference.contains(&other));
             if matches!(module, "domain" | "application" | "infrastructure") && is_context && !allowed {
                 needles.insert(format!("crate::{module}::{other}"));
             }
@@ -331,12 +402,25 @@ fn violations(layer: Layer, path: &str, text: &str) -> Vec<String> {
         }
     }
 
-    if layer == Layer::Http {
-        for needle in ["laravel::db", "laravel::model"] {
-            if text.contains(needle) {
-                needles.insert(needle.to_owned());
+    if layer.is_entry_point() {
+        for reference in paths_from(text, "laravel") {
+            let module = reference.first().map(String::as_str);
+            if module == Some("db") || module == Some("model") {
+                needles.insert(format!("laravel::{}", module.unwrap_or("")));
             }
         }
+    }
+
+    refuse(&mut needles, text, ESCAPES);
+    if matches!(layer, Layer::Domain | Layer::Application) {
+        refuse(&mut needles, text, IMPURE);
+    }
+    if layer == Layer::Application {
+        refuse(&mut needles, text, IMPURE_RUNTIME);
+    }
+    let is_fakes = path.ends_with("/fakes.rs");
+    if layer.is_entry_point() || (layer == Layer::Application && !is_fakes) {
+        refuse(&mut needles, text, FABRICATION);
     }
 
     if has_absolute_path(text) {
@@ -349,15 +433,24 @@ fn violations(layer: Layer, path: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Adds every text of `refused` that occurs in `text` to `needles`.
+fn refuse(needles: &mut BTreeSet<String>, text: &str, refused: &[&str]) {
+    for needle in refused {
+        if text.contains(needle) {
+            needles.insert((*needle).to_owned());
+        }
+    }
+}
+
 fn is_ident(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// Every path that starts with `crate::`, flattened: `crate::{a::B, c::{D, E}}` gives
-/// `[a, B]`, `[c, D]`, `[c, E]`.
-fn crate_paths(text: &str) -> Vec<Vec<String>> {
+/// Every path that starts with `<root>::`, flattened: for the root `crate`, the text
+/// `crate::{a::B, c::{D, E}}` gives `[a, B]`, `[c, D]`, `[c, E]`.
+fn paths_from(text: &str, root: &str) -> Vec<Vec<String>> {
     let chars: Vec<char> = text.chars().collect();
-    let needle: Vec<char> = "crate::".chars().collect();
+    let needle: Vec<char> = format!("{root}::").chars().collect();
     let mut paths = Vec::new();
     let mut index = 0;
     while index + needle.len() <= chars.len() {
@@ -490,9 +583,23 @@ fn has_absolute_path(text: &str) -> bool {
     })
 }
 
-/// Dependencies declared in a `Cargo.toml` text that `DEPENDENCIES` does not list.
+fn is_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
+}
+
+/// The package a table header declares: `dependencies.rand` and
+/// `target.'cfg(unix)'.dev-dependencies.fastrand` declare `rand` and `fastrand`.
+fn package_name(header: &str) -> Option<&str> {
+    let (_, package) = header.rsplit_once("dependencies.")?;
+    let package = package.trim_matches(|character: char| character == '"' || character == '\'');
+    is_package_name(package).then_some(package)
+}
+
+/// Dependencies declared in a `Cargo.toml` text that `DEPENDENCIES` does not list, in the order
+/// of their declaration.
 fn unclassified(manifest: &str) -> Vec<String> {
-    let mut missing = Vec::new();
+    let mut declared: Vec<&str> = Vec::new();
     let mut in_dependencies = false;
     for line in manifest.lines() {
         let line = line.trim();
@@ -501,6 +608,9 @@ fn unclassified(manifest: &str) -> Vec<String> {
             in_dependencies = ["dependencies", "dev-dependencies", "build-dependencies"]
                 .iter()
                 .any(|section| header == *section || header.ends_with(&format!(".{section}")));
+            if let Some(package) = package_name(header) {
+                declared.push(package);
+            }
             continue;
         }
         if !in_dependencies {
@@ -510,13 +620,15 @@ fn unclassified(manifest: &str) -> Vec<String> {
             continue;
         };
         let name = key.trim().split('.').next().unwrap_or("").trim_matches('"');
-        let is_name = !name.is_empty()
-            && name.chars().all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_');
-        if is_name && !DEPENDENCIES.iter().any(|(package, _)| *package == name) {
-            missing.push(name.to_owned());
+        if is_package_name(name) {
+            declared.push(name);
         }
     }
-    missing
+    declared
+        .into_iter()
+        .filter(|name| !DEPENDENCIES.iter().any(|(package, _)| package == name))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn rust_files(directory: &Path) -> Vec<PathBuf> {
@@ -537,13 +649,20 @@ fn rust_files(directory: &Path) -> Vec<PathBuf> {
 }
 
 fn scan(layer: Layer) -> Vec<String> {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+    scan_in(Path::new(env!("CARGO_MANIFEST_DIR")), layer)
+}
+
+/// Every violation below `<base>/<layer root>`. A missing directory of an optional layer has none.
+fn scan_in(base: &Path, layer: Layer) -> Vec<String> {
     let root = base.join(layer.root());
+    if layer.is_optional() && !root.is_dir() {
+        return Vec::new();
+    }
     assert!(root.is_dir(), "{} does not exist", layer.root());
     rust_files(&root)
         .iter()
         .flat_map(|file| {
-            let relative = file.strip_prefix(base).expect("file below the manifest directory");
+            let relative = file.strip_prefix(base).expect("file below the base directory");
             let path = relative.to_string_lossy().replace('\\', "/");
             let text = fs::read_to_string(file).expect("readable source file");
             violations(layer, &path, &text)
@@ -552,31 +671,51 @@ fn scan(layer: Layer) -> Vec<String> {
 }
 ```
 
-Tests in that file (plain `#[test]`). Six run on the real tree or manifest; fifteen call `violations` or `unclassified` on literal text and compare the whole result with `assert_eq!` (an expected needle `n` stands for the message ``"<path>: forbidden reference `n`"``):
+Tests in that file (plain `#[test]`): thirty-nine. Eight run on the real tree or manifest; thirty-one call `violations` or `unclassified` on literal text and compare the whole result with `assert_eq!` (an expected needle `n` stands for the message ``"<path>: forbidden reference `n`"``; two needles stand for two messages in the order given; "no message" stands for an empty vector):
 
-| Test | Input | Expected result |
-|---|---|---|
-| `the_domain_layer_obeys_the_dependency_rule` | `scan(Layer::Domain)` | empty (the assert message prints the violations joined by newlines) |
-| `the_application_layer_obeys_the_dependency_rule` | `scan(Layer::Application)` | empty |
-| `the_http_layer_obeys_the_dependency_rule` | `scan(Layer::Http)` | empty |
-| `the_infrastructure_layer_obeys_the_dependency_rule` | `scan(Layer::Infrastructure)` | empty |
-| `the_models_obey_the_dependency_rule` | `scan(Layer::Models)` | empty |
-| `every_dependency_is_classified` | `unclassified(&fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap())` | empty (the assert message names the missing packages) |
-| `an_unclassified_dependency_is_reported` | `unclassified("[package]\nname = \"datn\"\n\n[dependencies]\nserde = \"1\"\nrand = \"0.9\"\n\n[profile.dev]\ndebug = false\n")` | `["rand"]` |
-| `a_framework_import_in_the_domain_is_detected` | `Domain`, `src/domain/shop/aggregate.rs`, `use laravel::time::Timestamp;` | `laravel` |
-| `a_persistence_record_in_the_application_is_detected` | `Application`, `src/application/shop/submit_shop.rs`, `use crate::models::ShopRecord;` | `crate::models` |
-| `a_grouped_import_is_detected` | `Application`, `src/application/shop/submit_shop.rs`, `use crate::{domain::shop::Shop, models::ShopRecord};` | `crate::models` |
-| `a_handler_reaching_into_infrastructure_is_detected` | `Http`, `src/http/handlers/shop.rs`, `use crate::infrastructure::shop::shop_repository::DbShopRepository;` | `crate::infrastructure` |
-| `the_user_record_is_allowed_in_handlers` | `Http`, `src/http/actor.rs`, `use crate::models::User;` | no message |
-| `another_record_in_handlers_is_detected` | `Http`, `src/http/handlers/shop.rs`, `use crate::models::{User, ShopRecord};` | `crate::models::ShopRecord` |
-| `the_user_factory_in_handlers_is_detected` | `Http`, `src/http/handlers/shop.rs`, `use crate::models::UserFactory;` | `crate::models::UserFactory` |
-| `climbing_out_of_a_layer_with_super_is_detected` | `Domain`, `src/domain/identity/mod.rs`, `use super::super::models::User;` | `super::super` |
-| `an_unlisted_crate_module_is_detected` | `Application`, `src/application/identity/log_in.rs`, `use crate::testing::configure;` | `crate::testing` |
-| `an_unlisted_extern_crate_is_detected` | `Domain`, `src/domain/shop/aggregate.rs`, `tracing::info!("saved");` | `tracing` |
-| `an_adapter_reaching_into_http_is_detected` | `Infrastructure`, `src/infrastructure/shop/shop_repository.rs`, `use crate::http::resources::ShopResource;` | `crate::http` |
-| `a_context_reaching_into_a_foreign_context_is_detected` | `Domain`, `src/domain/identity/account.rs`, `use crate::domain::shop::Shop;` | `crate::domain::shop` |
-| `a_context_may_use_the_contexts_it_depends_on` | `Domain`, `src/domain/shop/aggregate.rs`, `use crate::domain::identity::AccountId;` | no message |
-| `an_absolute_path_is_detected` | `Domain`, `src/domain/shop/aggregate.rs`, `let now = ::laravel::now();` | `leading ::` |
+| # | Test | Input | Expected result |
+|---|---|---|---|
+| 1 | `the_domain_layer_obeys_the_dependency_rule` | `scan(Layer::Domain)` | empty (the assert message prints the violations joined by newlines) |
+| 2 | `the_application_layer_obeys_the_dependency_rule` | `scan(Layer::Application)` | empty |
+| 3 | `the_http_layer_obeys_the_dependency_rule` | `scan(Layer::Http)` | empty |
+| 4 | `the_infrastructure_layer_obeys_the_dependency_rule` | `scan(Layer::Infrastructure)` | empty |
+| 5 | `the_models_obey_the_dependency_rule` | `scan(Layer::Models)` | empty |
+| 6 | `the_entry_points_obey_the_dependency_rule` | `scan(Layer::Console)`, `scan(Layer::Events)` and `scan(Layer::Listeners)` concatenated into one vector | empty |
+| 7 | `every_dependency_is_classified` | `unclassified(&fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap())` | empty (the assert message names the missing packages) |
+| 8 | `a_missing_entry_point_directory_is_skipped` | `scan_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"), Layer::Console)` (there is no `be/tests/src/console`) | empty |
+| 9 | `an_unclassified_dependency_is_reported` | `unclassified("[package]\nname = \"datn\"\n\n[dependencies]\nserde = \"1\"\nrand = \"0.9\"\n\n[profile.dev]\ndebug = false\n")` | `["rand"]` |
+| 10 | `a_dependency_table_header_is_reported` | `unclassified("[dependencies.rand]\nversion = \"0.9\"\n\n[target.'cfg(unix)'.dev-dependencies.fastrand]\nversion = \"2\"\n")` | `["rand", "fastrand"]` |
+| 11 | `a_framework_import_in_the_domain_is_detected` | `Domain`, `src/domain/shop/aggregate.rs`, `use laravel::time::Timestamp;` | `laravel` |
+| 12 | `a_persistence_record_in_the_application_is_detected` | `Application`, `src/application/shop/submit_shop.rs`, `use crate::models::ShopRecord;` | `crate::models` |
+| 13 | `a_grouped_import_is_detected` | `Application`, `src/application/shop/submit_shop.rs`, `use crate::{domain::shop::Shop, models::ShopRecord};` | `crate::models` |
+| 14 | `a_handler_reaching_into_infrastructure_is_detected` | `Http`, `src/http/handlers/shop.rs`, `use crate::infrastructure::shop::shop_repository::DbShopRepository;` | `crate::infrastructure` |
+| 15 | `the_user_record_is_allowed_in_handlers` | `Http`, `src/http/actor.rs`, `use crate::models::User;` | no message |
+| 16 | `another_record_in_handlers_is_detected` | `Http`, `src/http/handlers/shop.rs`, `use crate::models::{User, ShopRecord};` | `crate::models::ShopRecord` |
+| 17 | `the_user_factory_in_handlers_is_detected` | `Http`, `src/http/handlers/shop.rs`, `use crate::models::UserFactory;` | `crate::models::UserFactory` |
+| 18 | `climbing_out_of_a_layer_with_super_is_detected` | `Domain`, `src/domain/identity/mod.rs`, `use super::super::models::User;` | `super::super` |
+| 19 | `an_unlisted_crate_module_is_detected` | `Application`, `src/application/identity/log_in.rs`, `use crate::testing::configure;` | `crate::testing` |
+| 20 | `an_unlisted_extern_crate_is_detected` | `Domain`, `src/domain/shop/aggregate.rs`, `tracing::info!("saved");` | `tracing` |
+| 21 | `an_adapter_reaching_into_http_is_detected` | `Infrastructure`, `src/infrastructure/shop/shop_repository.rs`, `use crate::http::resources::ShopResource;` | `crate::http` |
+| 22 | `a_context_reaching_into_a_foreign_context_is_detected` | `Domain`, `src/domain/identity/account.rs`, `use crate::domain::shop::Shop;` | `crate::domain::shop` |
+| 23 | `a_context_may_use_the_contexts_it_depends_on` | `Domain`, `src/domain/shop/aggregate.rs`, `use crate::domain::identity::AccountId;` | no message |
+| 24 | `an_absolute_path_is_detected` | `Domain`, `src/domain/shop/aggregate.rs`, `use ::laravel::prelude::*;` | `leading ::` |
+| 25 | `an_adapter_reaching_into_another_contexts_adapter_is_detected` | `Infrastructure`, `src/infrastructure/shop/shop_review_queries.rs`, `use crate::infrastructure::identity::account_repository::DbAccountRepository;` | `crate::infrastructure::identity` |
+| 26 | `a_use_case_may_call_an_allowed_contexts_use_case` | `Application`, `src/application/shop/submit_shop.rs`, `use crate::application::identity::show_current_account;` | no message |
+| 27 | `a_crate_alias_is_detected` | `Http`, `src/http/handlers/shop.rs`, `use crate as app;` | `crate as` |
+| 28 | `a_path_attribute_is_detected` | `Domain`, `src/domain/shop/mod.rs`, `#[path = "../../models/user.rs"] mod record;` | `#[path` |
+| 29 | `an_include_is_detected` | `Application`, `src/application/shop/submit_shop.rs`, `include!("../../models/shop.rs");` | `include!` |
+| 30 | `a_grouped_framework_database_import_is_detected` | `Http`, `src/http/handlers/shop.rs`, `use laravel::{db, model};` | `laravel::db`, `laravel::model` |
+| 31 | `reading_the_clock_in_the_domain_is_detected` | `Domain`, `src/domain/shop/aggregate.rs`, `let now = jiff::Timestamp::now();` | `::now(` |
+| 32 | `file_access_in_the_domain_is_detected` | `Domain`, `src/domain/shop/aggregate.rs`, `let text = std::fs::read_to_string(path);` | `std::fs` |
+| 33 | `network_access_in_a_use_case_is_detected` | `Application`, `src/application/shop/submit_shop.rs`, `let stream = tokio::net::TcpStream::connect(address).await;` | `tokio::net` |
+| 34 | `fabricating_a_shop_in_a_handler_is_detected` | `Http`, `src/http/handlers/shop.rs`, `let shop = Shop::restore(snapshot);` | `::restore(` |
+| 35 | `building_a_snapshot_in_a_use_case_is_detected` | `Application`, `src/application/shop/approve_shop.rs`, `let snapshot = ShopSnapshot { version: 0, ..shop.snapshot() };` | `Snapshot {` |
+| 36 | `fakes_may_restore_aggregates` | `Application`, `src/application/shop/fakes.rs`, `Shop::restore(ShopSnapshot { version: 1, ..shop.snapshot() })` | no message |
+| 37 | `a_command_reaching_into_infrastructure_is_detected` | `Console`, `src/console/expire_reservations.rs`, `use crate::infrastructure::shop::shop_repository::DbShopRepository;` | `crate::infrastructure` |
+| 38 | `a_listener_may_reference_events` | `Listeners`, `src/listeners/mod.rs`, `use crate::events::ExampleEvent;` | no message |
+| 39 | `a_listener_using_the_database_api_is_detected` | `Listeners`, `src/listeners/mod.rs`, `use laravel::db;` | `laravel::db` |
+
+Every input text above is written in the test as an ordinary string literal on one line. The texts of rows 27–29 and 31–36 exist in `be/tests/architecture.rs` itself, which no scan reads (`tests/` is not a layer directory).
 
 When a later change adds a dependency, it adds a row to `DEPENDENCIES`; when it adds a context that is not one of the eight, it adds a row to `CONTEXTS`.
 
@@ -587,6 +726,7 @@ Layer-first, context inside each layer. `src/models/` stays where the framework 
 ```
 be/src/
   app.rs  lib.rs  testing.rs  main.rs          (app.rs unchanged)
+  config/cors.rs                               one field changed: the exposed header `x-shop-version` (D11)
   routes/api.rs                                composition root: URLs → handlers, guard, throttle
   domain/
     mod.rs
@@ -606,14 +746,14 @@ be/src/
     identity/  mod.rs  account_repository.rs  access_token_store.rs  api_token_guard.rs  password_hasher.rs
     shop/      mod.rs  certificate_file_store.rs  mapping.rs  shop_repository.rs  shop_review_queries.rs
   http/
-    mod.rs  actor.rs  errors.rs
+    mod.rs  actor.rs  errors.rs  throttles.rs
     resources/ mod.rs  account.rs  shop.rs  shop_review.rs
     handlers/  mod.rs  registrations.rs  access_tokens.rs  current_user.rs  shop.rs  shop_certificate.rs
                admin/  mod.rs  shop_reviews.rs  shop_review_certificates.rs  shop_approvals.rs  shop_rejections.rs
     middleware/mod.rs                           (unchanged)
   models/      mod.rs  user.rs  personal_access_token.rs  shop.rs  shop_document.rs
 be/database/migrations/   four new files (D10)
-be/database/seeders/mod.rs   admin account outside production (D10)
+be/database/seeders/mod.rs   demo accounts in the local and testing environments only (D10)
 be/tests/                 adapters.rs  api.rs  architecture.rs  auth.rs  shop_profile.rs  shop_verification.rs  support/mod.rs
 ```
 
@@ -625,7 +765,7 @@ be/tests/                 adapters.rs  api.rs  architecture.rs  auth.rs  shop_pr
 |---|---|---|
 | `domain/mod.rs` | `identity`, `shop` | — |
 | `domain/identity/mod.rs` | `account`, `error` | `account::{Account, AccountId, AccountName, EmailAddress, NewAccount, Role, check_password_strength}`, `error::IdentityRuleViolation` |
-| `domain/shop/mod.rs` | `aggregate`, `certificate`, `error`, `location`, `opening_hours`, `profile`, `verification` | `aggregate::{NewShop, Shop, ShopId, ShopSnapshot}`, `certificate::{CertificateDetails, FoodSafetyCertificate}`, `error::ShopRuleViolation`, `location::GeoPoint`, `opening_hours::OpeningHours`, `profile::ShopProfile`, `verification::VerificationStatus` |
+| `domain/shop/mod.rs` | `aggregate`, `certificate`, `error`, `location`, `opening_hours`, `profile`, `verification` | `aggregate::{NewShop, Shop, ShopId, ShopSnapshot}`, `certificate::{CertificateDetails, FoodSafetyCertificate}`, `error::ShopRuleViolation`, `location::GeoPoint`, `opening_hours::OpeningHours`, `profile::ShopProfile`, `verification::{ReviewKind, VerificationStatus}` |
 | `application/mod.rs` | `identity`, `shared`, `shop` | — |
 | `application/shared/mod.rs` | `actor`, `clock`, `error` | `actor::Actor`, `clock::Clock`, `error::{ApplicationError, ErrorKind, InsertError, PortError, SaveError}` |
 | `application/identity/mod.rs` | `error`, `log_in`, `log_out`, `ports`, `register_account`, `show_current_account`, and `#[cfg(test)] pub mod fakes;` | `error::IdentityError`, `log_in::{LogIn, log_in}`, `log_out::log_out`, `ports::{AccessTokenStore, AccountRepository, PasswordHasher}`, `register_account::{AuthenticatedAccount, RegisterAccount, register_account}`, `show_current_account::show_current_account` |
@@ -634,7 +774,7 @@ be/tests/                 adapters.rs  api.rs  architecture.rs  auth.rs  shop_pr
 | `infrastructure/shared/mod.rs` | `clock` | — |
 | `infrastructure/identity/mod.rs` | `access_token_store`, `account_repository`, `api_token_guard`, `password_hasher` | `api_token_guard::ApiTokenGuard` |
 | `infrastructure/shop/mod.rs` | `certificate_file_store`, `shop_repository`, `shop_review_queries`, and the private `mod mapping;` | — |
-| `http/mod.rs` | `actor`, `errors`, `handlers`, `middleware`, `resources` | — |
+| `http/mod.rs` | `actor`, `errors`, `handlers`, `middleware`, `resources`, `throttles` | — |
 | `http/resources/mod.rs` | `account`, `shop`, `shop_review` | `account::{AccountResource, AuthResource}`, `shop::{CertificateResource, ShopResource}`, `shop_review::{ShopOwnerResource, ShopReviewCollection, ShopReviewResource}` |
 | `http/handlers/mod.rs` | `access_tokens`, `admin`, `current_user`, `registrations`, `shop`, `shop_certificate` | — |
 | `http/handlers/admin/mod.rs` | `shop_approvals`, `shop_rejections`, `shop_review_certificates`, `shop_reviews` | — |
@@ -644,7 +784,7 @@ be/tests/                 adapters.rs  api.rs  architecture.rs  auth.rs  shop_pr
 
 ### D5. Domain layer
 
-Rules: plain structs and enums; private fields with getters wherever an invariant exists; constructors return `Result<_, <Ctx>RuleViolation>`; no I/O, no `async`, no clock access (time is passed in as `jiff::Timestamp` / `jiff::civil::Date`); errors derive `thiserror::Error`. Every type derives `Debug` and `Clone`; add `PartialEq` (and `Eq` where no `f64` is involved); id and enum types also derive `Copy`. "Characters" always means `str::chars().count()`.
+Rules: plain structs and enums; private fields with getters wherever an invariant exists; constructors return `Result<_, <Ctx>RuleViolation>`; no I/O, no `async`, no clock access (time is passed in as `jiff::Timestamp` / `jiff::civil::Date`); errors derive `thiserror::Error`. Every type derives `Debug` and `Clone`; add `PartialEq` (and `Eq` where no `f64` is involved); id and enum types also derive `Copy`. "Characters" always means `str::chars().count()` (Unicode scalar values, spec `api-error-responses`). The scan of D3 (check 8) refuses the texts `::now(`, `std::fs`, `std::net`, `std::env` and `std::process` here, test modules included: tests build instants by parsing literals such as `"2026-12-07T03:00:00Z".parse::<Timestamp>()`.
 
 **`domain/identity/error.rs`**
 
@@ -703,8 +843,8 @@ pub enum ShopRuleViolation {
     #[error("The certificate has already expired.")] CertificateAlreadyExpired,
     #[error("A rejection reason is required.")] RejectionReasonRequired,
     #[error("The rejection reason must not be longer than 500 characters.")] RejectionReasonTooLong,
-    #[error("Only a shop that is pending review can be reviewed.")] NotPending,
-    #[error("A shop with an expired certificate cannot be approved.")] CertificateExpiredAtReview,
+    #[error("The shop has nothing waiting for review.")] NothingToReview,
+    #[error("An expired certificate cannot be approved.")] CertificateExpiredAtReview,
 }
 ```
 
@@ -714,12 +854,17 @@ pub enum ShopRuleViolation {
 // verification.rs
 pub enum VerificationStatus { Pending, Verified, Rejected }        // Copy, Eq
 impl VerificationStatus { pub fn parse(raw: &str) -> Option<Self>; pub fn as_str(self) -> &'static str; }  // "pending" | "verified" | "rejected"
+/// What an admin is asked to review: a shop's first review (or its review after a resubmission), or a
+/// replacement certificate of a shop that stays verified meanwhile.
+pub enum ReviewKind { Shop, CertificateRenewal }                    // Copy, Eq
+impl ReviewKind { pub fn as_str(self) -> &'static str; }             // "shop" | "certificate_renewal"
 
 // location.rs
 pub struct GeoPoint { latitude: f64, longitude: f64 }
 impl GeoPoint {
     pub fn new(latitude: f64, longitude: f64) -> Result<Self, ShopRuleViolation>;
-        // latitude not finite or outside -90..=90 → LatitudeOutOfRange; longitude not finite or outside -180..=180 → LongitudeOutOfRange
+        // latitude not finite (NaN, ±infinity) or outside -90..=90 → LatitudeOutOfRange;
+        // longitude not finite or outside -180..=180 → LongitudeOutOfRange. Finiteness is checked here (step 5), not in transport validation.
     pub fn latitude(&self) -> f64;  pub fn longitude(&self) -> f64;
 }
 
@@ -768,39 +913,63 @@ pub struct ShopId(pub u64);                             // Copy, Eq, Hash
 pub struct NewShop { pub owner: AccountId, pub profile: ShopProfile, pub certificate: FoodSafetyCertificate, pub submitted_at: Timestamp }
 pub struct ShopSnapshot {
     pub id: ShopId, pub owner: AccountId, pub profile: ShopProfile, pub certificate: FoodSafetyCertificate,
+    pub renewal: Option<FoodSafetyCertificate>,
     pub status: VerificationStatus, pub rejection_reason: Option<String>,
     pub submitted_at: Timestamp, pub reviewed_at: Option<Timestamp>, pub reviewed_by: Option<AccountId>,
     pub version: u64,
 }
-pub struct Shop { /* the same ten fields, private */ }
+pub struct Shop { /* the same eleven fields, private */ }
 impl Shop {
-    pub fn restore(snapshot: ShopSnapshot) -> Self;                       // repositories and fakes only
-    pub fn snapshot(&self) -> ShopSnapshot;                               // a copy of all ten fields
+    pub fn restore(snapshot: ShopSnapshot) -> Self;                       // adapters, domain tests and test fakes only (D3 check 9)
+    pub fn snapshot(&self) -> ShopSnapshot;                               // a copy of all eleven fields
     pub fn id(&self) -> ShopId;  pub fn owner(&self) -> AccountId;  pub fn profile(&self) -> &ShopProfile;
-    pub fn certificate(&self) -> &FoodSafetyCertificate;  pub fn status(&self) -> VerificationStatus;
+    pub fn certificate(&self) -> &FoodSafetyCertificate;                  // the approved certificate, or the first one while pending / rejected
+    pub fn renewal(&self) -> Option<&FoodSafetyCertificate>;              // a replacement waiting for review; `Some` only while `Verified`
+    pub fn status(&self) -> VerificationStatus;
     pub fn rejection_reason(&self) -> Option<&str>;  pub fn submitted_at(&self) -> Timestamp;
     pub fn reviewed_at(&self) -> Option<Timestamp>;  pub fn reviewed_by(&self) -> Option<AccountId>;
     pub fn version(&self) -> u64;                                         // the version this copy was loaded with
     pub fn may_sell(&self) -> bool;                                       // status == Verified
+    pub fn review_kind(&self) -> Option<ReviewKind>;
+    pub fn is_awaiting_review(&self) -> bool;                             // review_kind().is_some()
+    pub fn certificate_under_review(&self) -> Option<&FoodSafetyCertificate>;
 
-    pub fn update_profile(&mut self, profile: ShopProfile, now: Timestamp);
-    pub fn replace_certificate(&mut self, certificate: FoodSafetyCertificate, now: Timestamp) -> FoodSafetyCertificate;
-    pub fn approve(&mut self, reviewer: AccountId, now: Timestamp, today: Date) -> Result<(), ShopRuleViolation>;
-    pub fn reject(&mut self, reviewer: AccountId, reason: &str, now: Timestamp) -> Result<(), ShopRuleViolation>;
+    pub fn update_profile(&mut self, profile: ShopProfile, now: Timestamp) -> Option<FoodSafetyCertificate>;
+    pub fn replace_certificate(&mut self, certificate: FoodSafetyCertificate, now: Timestamp) -> Option<FoodSafetyCertificate>;
+    pub fn approve(&mut self, reviewer: AccountId, now: Timestamp, today: Date) -> Result<Option<FoodSafetyCertificate>, ShopRuleViolation>;
+    pub fn reject(&mut self, reviewer: AccountId, reason: &str, now: Timestamp) -> Result<Option<FoodSafetyCertificate>, ShopRuleViolation>;
 }
 ```
 
+Each of the four methods returns the certificate it **discarded**, if any; the caller (a use case) deletes that certificate's file after a successful save.
+
 Behaviour:
 
-- `version` is the optimistic-concurrency token: a newly inserted shop has version `0`; no domain method changes it; only a repository's `save` produces the next version (D6, D10).
-- `may_sell` is the single rule "only a verified shop may sell"; it does not look at the certificate's expiry date (recorded decision, spec `shop-verification`).
+- `version` is the optimistic-concurrency token: a newly inserted shop has version `0`; no domain method changes it; only a repository's `save` produces the next version (D6, D10). Every accepted write is saved, so every accepted write advances the version — an update that resends identical values included.
+- `may_sell` is the single rule "only a verified shop may sell"; it does not look at the certificate's expiry date and not at a waiting renewal (recorded decision, spec `shop-verification`).
+- `review_kind`: `Pending` → `Some(ReviewKind::Shop)`; `Verified` with a renewal → `Some(ReviewKind::CertificateRenewal)`; every other state → `None`.
+- `certificate_under_review`: `Pending` → `Some(&certificate)`; `Verified` with a renewal → the renewal; every other state → `None`.
 - private `resubmit(now)`: `status = Pending`, `rejection_reason = None`, `submitted_at = now`, `reviewed_at = None`, `reviewed_by = None`.
-- `update_profile`: replace the profile; when the status is `Rejected`, call `resubmit(now)`; otherwise leave status and timestamps untouched (a pending shop keeps its `submitted_at`).
-- `replace_certificate`: swap in the new certificate, call `resubmit(now)` whatever the status (a pending shop gets a new `submitted_at` too), return the previous certificate.
-- `approve`: status not `Pending` → `NotPending`; `certificate.is_expired(today)` → `CertificateExpiredAtReview`; else `status = Verified`, `rejection_reason = None`, `reviewed_at = Some(now)`, `reviewed_by = Some(reviewer)`.
-- `reject`: status not `Pending` → `NotPending`; trim `reason`, empty → `RejectionReasonRequired`, > 500 chars → `RejectionReasonTooLong`; else `status = Rejected`, `rejection_reason = Some(trimmed)`, `reviewed_at = Some(now)`, `reviewed_by = Some(reviewer)`. The certificate's expiry is not looked at: a pending shop with an expired certificate can be rejected.
+- `update_profile` (owner decision B2), by status:
+  - `Rejected`: replace the profile, `resubmit(now)`, return `None`.
+  - `Pending`: replace the profile, nothing else changes (the shop keeps its `submitted_at`), return `None`.
+  - `Verified`: let `identity_changed` be true when the new profile's `name()`, `address()` or `location()` differs from the current one (the values are already normalised by `ShopProfile::new`, so a resent identical value is equal). Replace the profile. When `identity_changed` is false, nothing else changes: status, timestamps, reviewer, a waiting renewal and a stored rejection reason all stay; return `None`. When it is true: if a renewal waits, it becomes the certificate and the previously approved certificate is the return value (the shop is reviewed again as a whole, with the newest document); then `resubmit(now)`; return that certificate or `None`.
+- `replace_certificate` (owner decision B4), by status:
+  - `Pending` or `Rejected`: swap in the new certificate, `resubmit(now)` (a pending shop gets a new `submitted_at` too), return `Some(previous certificate)`.
+  - `Verified`: the approved certificate stays; `renewal` becomes the new certificate and the return value is the renewal that waited before, if any; `rejection_reason = None`; `submitted_at = now`; status, `reviewed_at` and `reviewed_by` stay.
+- `approve`, in this order:
+  - `Pending`: `certificate.is_expired(today)` → `CertificateExpiredAtReview`; else `status = Verified`, `rejection_reason = None`, `reviewed_at = Some(now)`, `reviewed_by = Some(reviewer)`; `Ok(None)`.
+  - `Verified` with a renewal: the renewal `is_expired(today)` → `CertificateExpiredAtReview` (nothing changes); else the renewal becomes the certificate, `renewal = None`, `rejection_reason = None`, `reviewed_at = Some(now)`, `reviewed_by = Some(reviewer)`; `Ok(Some(previously approved certificate))`.
+  - every other state → `NothingToReview`.
+- `reject`, in this order: not awaiting review → `NothingToReview` (before the reason is looked at); trim `reason`, empty → `RejectionReasonRequired`, > 500 chars → `RejectionReasonTooLong`; then
+  - `Pending`: `status = Rejected`, `rejection_reason = Some(trimmed)`, `reviewed_at = Some(now)`, `reviewed_by = Some(reviewer)`; `Ok(None)`.
+  - `Verified` with a renewal: `renewal = None` and the discarded renewal is the return value; status stays `Verified` and the approved certificate stays; `rejection_reason = Some(trimmed)`, `reviewed_at = Some(now)`, `reviewed_by = Some(reviewer)`; `Ok(Some(discarded renewal))`. The reason stays readable until the next `replace_certificate` or the next `resubmit`.
+  - The certificate's expiry is not looked at: a shop or a renewal with an expired certificate can be rejected.
+- No method moves a shop out of `Verified` on an admin's initiative (Open Questions).
 
 `domain::shop` imports `crate::domain::identity::AccountId` (allowed by D2).
+
+**Why three storage-flavoured fields stay in the domain** (review finding C11). `FoodSafetyCertificate::file_path` is an opaque reference issued by the `CertificateFileStore` port; the domain never parses it, and the aggregate has to carry it because "which file is the approved one and which one waits" is exactly the renewal rule. `content_type` belongs to the document (the download must answer with it) and travels with the reference. `Shop::version` is the concurrency token that use cases compare (`expected_version`), so it is domain-visible state, not a column detail; the domain never computes it.
 
 ### D6. Application layer: use cases, ports, actor, errors
 
@@ -857,9 +1026,11 @@ impl Actor { pub fn has_role(&self, role: Role) -> bool { self.role == role } }
 // clock.rs
 pub trait Clock: Send + Sync {
     fn now(&self) -> jiff::Timestamp;
-    fn today(&self) -> jiff::civil::Date;       // the calendar date in Asia/Ho_Chi_Minh
+    fn today(&self) -> jiff::civil::Date;       // the calendar date at the fixed offset UTC+07:00 (Việt Nam has no daylight saving time)
 }
 ```
+
+`ErrorKind::Invalid { field }` names the **attribute of the use-case input** that the caller has to correct (`SubmitShop::certificate_expires_on`, `RegisterAccount::email`). The HTTP layer uses the same names for its request fields, which is why `http/errors.rs` can copy the name into `errors.<field>` without a second table; a second transport that names its fields differently would map them at its own boundary. The map therefore stays in the application layer (review finding C11, kept as designed).
 
 **Identity ports — `application/identity/ports.rs`**
 
@@ -941,7 +1112,7 @@ pub trait ShopRepository: Send + Sync {
     async fn find_by_owner(&self, owner: AccountId) -> Result<Option<Shop>, PortError>;
     /// `InsertError::Duplicate` when the owner already has a shop. The stored shop has version 0.
     async fn insert(&self, shop: NewShop) -> Result<Shop, InsertError>;
-    /// Persists the whole aggregate (shop and certificate) atomically, but only when the stored
+    /// Persists the whole aggregate (shop, certificate and waiting renewal) atomically, but only when the stored
     /// version still equals `shop.version()`; then the stored version is incremented and the stored
     /// aggregate is returned. Otherwise nothing is written and the result is `SaveError::Stale`.
     async fn save(&self, shop: &Shop) -> Result<Shop, SaveError>;
@@ -958,7 +1129,8 @@ pub trait CertificateFileStore: Send + Sync {
 pub struct PendingShopReview { pub shop: Shop, pub owner_name: String, pub owner_email: String }
 #[async_trait]
 pub trait ShopReviewQueries: Send + Sync {
-    /// Pending shops, oldest `submitted_at` first, ties by ascending id, at most `limit`.
+    /// Shops awaiting review (`Shop::is_awaiting_review`): pending shops and verified shops with a
+    /// waiting renewal, oldest `submitted_at` first, ties by ascending id, at most `limit`.
     async fn pending(&self, limit: u64) -> Result<Vec<PendingShopReview>, PortError>;
 }
 ```
@@ -1009,7 +1181,7 @@ impl From<SaveError> for ShopError {
 | `CertificateNumberRequired`, `CertificateNumberTooLong` | `Invalid { field: "certificate_number" }` |
 | `CertificateAlreadyExpired` | `Invalid { field: "certificate_expires_on" }` |
 | `RejectionReasonRequired`, `RejectionReasonTooLong` | `Invalid { field: "reason" }` |
-| `NotPending`, `CertificateExpiredAtReview` | `Conflict` |
+| `NothingToReview`, `CertificateExpiredAtReview` | `Conflict` |
 
 **Shop use cases** (`Date` is `jiff::civil::Date`)
 
@@ -1027,43 +1199,84 @@ pub async fn show_own_shop(shops: &dyn ShopRepository, actor: &Actor) -> Result<
 // update_shop_profile.rs
 pub struct UpdateShopProfile { pub name: String, pub address: String, pub latitude: f64, pub longitude: f64,
                                pub opens_at: String, pub closes_at: String, pub phone: Option<String> }
-pub async fn update_shop_profile(shops: &dyn ShopRepository, clock: &dyn Clock, actor: &Actor,
-                                 input: UpdateShopProfile) -> Result<Shop, ShopError>;
+pub async fn update_shop_profile(shops: &dyn ShopRepository, files: &dyn CertificateFileStore, clock: &dyn Clock,
+                                 actor: &Actor, input: UpdateShopProfile) -> Result<Shop, ShopError>;
 // replace_shop_certificate.rs
 pub struct ReplaceShopCertificate { pub certificate_number: String, pub certificate_expires_on: Date, pub certificate_file: CertificateUpload }
 pub async fn replace_shop_certificate(shops: &dyn ShopRepository, files: &dyn CertificateFileStore, clock: &dyn Clock,
                                       actor: &Actor, input: ReplaceShopCertificate) -> Result<Shop, ShopError>;
 // list_pending_shop_reviews.rs
 pub const REVIEW_QUEUE_LIMIT: u64 = 100;
-pub struct ShopReviewItem { pub shop: Shop, pub owner_name: String, pub owner_email: String, pub certificate_expired: bool }
+pub struct ShopReviewItem { pub shop: Shop, pub kind: ReviewKind, pub owner_name: String, pub owner_email: String, pub certificate_expired: bool }
 pub async fn list_pending_shop_reviews(queries: &dyn ShopReviewQueries, clock: &dyn Clock, actor: &Actor)
                                        -> Result<Vec<ShopReviewItem>, ShopError>;
 // read_shop_certificate.rs
-pub struct CertificateFile { pub bytes: Vec<u8>, pub content_type: String }
+pub struct CertificateFile { pub bytes: Vec<u8>, pub content_type: String, pub version: u64 }   // version of the shop the bytes were read for
 pub async fn read_shop_certificate(shops: &dyn ShopRepository, files: &dyn CertificateFileStore, actor: &Actor,
                                    shop_id: ShopId) -> Result<CertificateFile, ShopError>;
 // approve_shop.rs
-pub async fn approve_shop(shops: &dyn ShopRepository, clock: &dyn Clock, actor: &Actor,
+pub async fn approve_shop(shops: &dyn ShopRepository, files: &dyn CertificateFileStore, clock: &dyn Clock, actor: &Actor,
                           shop_id: ShopId, expected_version: u64) -> Result<Shop, ShopError>;
 // reject_shop.rs
-pub async fn reject_shop(shops: &dyn ShopRepository, clock: &dyn Clock, actor: &Actor,
+pub async fn reject_shop(shops: &dyn ShopRepository, files: &dyn CertificateFileStore, clock: &dyn Clock, actor: &Actor,
                          shop_id: ShopId, expected_version: u64, reason: String) -> Result<Shop, ShopError>;
 ```
 
-Steps. Every use case starts with the role check; a failed check returns `ShopError::Forbidden` before any port is called. Every use case that writes returns the aggregate that `insert` or `save` returned (it carries the new version).
+Steps. Every use case starts with the role check; a failed check returns `ShopError::Forbidden` before any port is called. Every use case that writes returns the aggregate that `insert` or `save` returned (it carries the new version). "Delete the file" always means `let _ = files.delete(path).await;` — a failed clean-up never fails the request.
 
-- `submit_shop` (role `ShopOwner`): `shops.find_by_owner` → `Some` → `AlreadyExists`; build `GeoPoint::new`, `OpeningHours::parse`, `ShopProfile::new`, `CertificateDetails::new(.., clock.today())` — all before touching storage; `files.put(input.certificate_file)` (clone `content_type` first); `FoodSafetyCertificate::new(details, path, content_type)`; `shops.insert(NewShop { owner: actor.account_id, profile, certificate, submitted_at: clock.now() })`; when `insert` fails (`Duplicate` or `Port`), call `files.delete(&path)` ignoring its result, then return the error converted with `ShopError::from`.
+- `submit_shop` (role `ShopOwner`): `shops.find_by_owner` → `Some` → `AlreadyExists`; build `GeoPoint::new`, `OpeningHours::parse`, `ShopProfile::new`, `CertificateDetails::new(.., clock.today())` — all before touching storage; `files.put(input.certificate_file)` (clone `content_type` first); `FoodSafetyCertificate::new(details, path, content_type)`; `shops.insert(NewShop { owner: actor.account_id, profile, certificate, submitted_at: clock.now() })`. When `insert` returns `InsertError::Duplicate`, delete the new file and return `AlreadyExists`. When it returns `InsertError::Port`, **keep the file** and return the error: a port failure can be reported after the row was committed (a lost connection after the commit), and a row that points at a deleted file is worse than an orphan file (review finding D1).
 - `show_own_shop` (role `ShopOwner`): `find_by_owner`; `None` → `NotFound`.
-- `update_shop_profile` (role `ShopOwner`): `find_by_owner` (`None` → `NotFound`); build the profile as above; `shop.update_profile(profile, clock.now())`; `Ok(shops.save(&shop).await?)`.
-- `replace_shop_certificate` (role `ShopOwner`): `find_by_owner` (`None` → `NotFound`); `CertificateDetails::new`; `files.put`; `let previous = shop.replace_certificate(new, clock.now())`; `shops.save(&shop)` — on failure (`Stale` or `Port`) delete the new file (ignore the result) and return the converted error; on success delete `previous.file_path()` (ignore the result) and return the saved shop.
-- `list_pending_shop_reviews` (role `Admin`): `queries.pending(REVIEW_QUEUE_LIMIT)`; map each row to `ShopReviewItem` with `certificate_expired = shop.certificate().is_expired(clock.today())`.
-- `read_shop_certificate` (role `Admin`): `find_by_id` (`None` → `NotFound`); `files.read(path)`; return bytes with the certificate's `content_type`.
-- `approve_shop` (role `Admin`): `find_by_id` (`None` → `NotFound`); `shop.version() != expected_version` → `Stale`; `shop.approve(actor.account_id, clock.now(), clock.today())?`; `Ok(shops.save(&shop).await?)`.
-- `reject_shop` (role `Admin`): `find_by_id` (`None` → `NotFound`); `shop.version() != expected_version` → `Stale`; `shop.reject(actor.account_id, &reason, clock.now())?`; `Ok(shops.save(&shop).await?)`.
+- `update_shop_profile` (role `ShopOwner`): `find_by_owner` (`None` → `NotFound`); build the profile as above; `let discarded = shop.update_profile(profile, clock.now());` `let saved = shops.save(&shop).await?;` then delete the file of `discarded` when it is `Some`; return `saved`.
+- `replace_shop_certificate` (role `ShopOwner`): `find_by_owner` (`None` → `NotFound`); `CertificateDetails::new`; `files.put`; `let discarded = shop.replace_certificate(new, clock.now());` `shops.save(&shop)`: on `SaveError::Stale` delete the **new** file and return `Stale`; on `SaveError::Port` keep the new file and return the error (same reason as in `submit_shop`); on success delete the file of `discarded` when it is `Some` and return the saved shop.
+- `list_pending_shop_reviews` (role `Admin`; the name is kept from the queue's first form — it lists every shop awaiting review): `queries.pending(REVIEW_QUEUE_LIMIT)`; map each row whose shop has `review_kind() == Some(kind)` and `certificate_under_review() == Some(certificate)` to `ShopReviewItem { shop, kind, owner_name, owner_email, certificate_expired: certificate.is_expired(clock.today()) }`; a row whose shop awaits nothing is left out.
+- `read_shop_certificate` (role `Admin`): `find_by_id` (`None` → `NotFound`); the certificate served is `shop.certificate_under_review()`, and `shop.certificate()` when nothing awaits review; `files.read(certificate.file_path())`; return `CertificateFile { bytes, content_type: certificate.content_type().to_owned(), version: shop.version() }`.
+- `approve_shop` (role `Admin`): `find_by_id` (`None` → `NotFound`); `shop.version() != expected_version` → `Stale`; `let discarded = shop.approve(actor.account_id, clock.now(), clock.today())?;` `let saved = shops.save(&shop).await?;` delete the file of `discarded` when it is `Some` (the certificate a renewal replaced); return `saved`.
+- `reject_shop` (role `Admin`): `find_by_id` (`None` → `NotFound`); `shop.version() != expected_version` → `Stale`; `let discarded = shop.reject(actor.account_id, &reason, clock.now())?;` `let saved = shops.save(&shop).await?;` delete the file of `discarded` when it is `Some` (the refused renewal); return `saved`.
 
-**Order of checks** (spec `api-error-responses`, "Order of checks"): the route group answers `401`; `Valid<T>` answers transport `422`; then each use case checks role (`403`), existence (`404`), state (`409`: an existing shop, a stale version, a status that is not pending, an expired certificate at approval) and last the business rules on the submitted values (`422`). `reject` checks the status before the reason, so `409` comes before the reason's `422`.
+A file is deleted only after the save that stops referring to it succeeded, so no stored row ever points at a deleted file. The cost is the reverse: a failed clean-up, or a `Port` failure after `files.put`, leaves an orphan file on the private disk (Risks).
 
-**Concurrency.** One use case writes one aggregate through one repository call; the repository method is the transaction boundary. Lost updates are prevented by the version: `save` writes only when the stored version equals the loaded one, so of two requests that loaded the same version exactly one saves and the other gets `Stale` (`409`). The explicit `expected_version` of approval and rejection additionally ties an admin's decision to what the admin saw in the queue: if the owner replaced the certificate in between, the version differs and the decision is refused. Concurrent duplicates (two registrations with one e-mail, two submissions by one owner) are caught by the unique indexes and reported by the adapters as `InsertError::Duplicate`.
+**Order of checks** (spec `api-error-responses`, "Order of checks"): the route group answers `401`; `Valid<T>` answers transport `422`; then each use case checks role (`403`), existence (`404`), state (`409`) and last the business rules on the submitted values (`422`). Within "state" the order is fixed: an existing shop at submission; for a decision first the stale version (`ShopError::Stale`, compared by the use case before the aggregate is asked anything), then the aggregate's own state (`NothingToReview`, `CertificateExpiredAtReview`). `reject` checks that something awaits review before it looks at the reason, so `409` comes before the reason's `422`.
+
+**Concurrency.** In this slice one use case writes one aggregate through one repository call; the repository method is the transaction boundary. Lost updates are prevented by the version: `save` writes only when the stored version equals the loaded one, so of two requests that loaded the same version exactly one saves and the other gets `Stale` (`409`). The explicit `expected_version` of approval and rejection additionally ties an admin's decision to the document the admin opened: the certificate download returns the shop's version in the `X-Shop-Version` header (D11), the client sends that value with the decision, and if the owner changed anything in between — a replaced certificate, an edited profile — the version differs and the decision is refused. Concurrent duplicates (two registrations with one e-mail, two submissions by one owner) are caught by the unique indexes and reported by the adapters as `InsertError::Duplicate`.
+
+**Concurrency conventions for later contexts** (text only; no code in this change — review findings C6, C7). They are repeated in `be/AGENTS.md` (D14).
+
+1. *`version` is for conflicts between human edits.* Two people (an owner and an admin, two browser tabs) changed the same aggregate; one of them must reload. It is the wrong tool for contended counters: with N buyers reserving K portions of one listing, whole-aggregate optimistic saving lets one request win per round and answers `Stale` to all others, while the thesis expects exactly K successes (`docs/de-cuong.md` §6 and §9.3).
+2. *A port may expose an atomic conditional command.* For a contended quantity the port offers one method that checks and changes in a single statement, for example `async fn take_portions(&self, listing: ListingId, count: u32) -> Result<Remaining, TakeError>` with `TakeError::SoldOut`. Its adapter implements it with one guarded `UPDATE … SET remaining = remaining - $n WHERE id = $id AND remaining >= $n` (zero affected rows → `SoldOut`) or with a row lock taken by `lock_for_update` inside a transaction (`<fw-docs>\queries.md:927-948`). The rule "how many may be taken" stays a domain function that the use case calls for validation of the input; the atomic guard is the storage form of the invariant `remaining >= 0`.
+3. *One use case, two aggregates: the unit-of-work port.* When a use case has to commit two repository calls together (a reservation and the stock movement it causes), it receives a `&dyn UnitOfWork` and wraps the calls. The port lives in `application/shared`; its adapter in `infrastructure/shared` runs the future inside `laravel::db::transaction`, where every query on the connection joins the transaction even when it does not go through the transaction handle (`<fw-docs>\database.md:769`), and where a repository method that opens its own `db::transaction` becomes a savepoint (`<fw-docs>\database.md:771`). The signature, expressible with `async_trait` and `&dyn` ports (written here, not compiled in this change):
+
+```rust
+// application/shared/unit_of_work.rs — for the first change that needs it; not created by this change
+use std::future::Future;
+use std::pin::Pin;
+
+pub type BoxedWork<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
+#[async_trait]
+pub trait UnitOfWork: Send + Sync {
+    /// Runs `work` inside one transaction: commits when it resolves to `true`, rolls back when it resolves to `false`.
+    async fn run<'a>(&self, work: BoxedWork<'a>) -> Result<(), PortError>;
+}
+
+/// Runs `work` atomically and returns its result: `Ok` commits, `Err` rolls back.
+pub async fn atomically<T, E>(unit: &dyn UnitOfWork, work: impl Future<Output = Result<T, E>> + Send) -> Result<T, E>
+where
+    T: Send,
+    E: From<PortError> + Send,
+{
+    let mut outcome = None;
+    unit.run(Box::pin(async {
+        let result = work.await;
+        let committed = result.is_ok();
+        outcome = Some(result);
+        committed
+    }))
+    .await?;
+    outcome.expect("the unit of work ran the future")
+}
+```
+
+   A use case then reads `atomically(unit, async { let reservation = reservations.insert(new).await?; stock.take_portions(listing, count).await?; Ok(reservation) }).await`. The in-memory fake of `UnitOfWork` awaits the future and returns `Ok(())`; it does not undo writes of other fakes, so rollback behaviour is asserted in adapter tests against PostgreSQL.
 
 **Authorization** is a role check plus ownership-by-construction (owner endpoints carry no shop id and always resolve the shop from `actor.account_id`). The framework's `#[policy]` structs are not used: policies themselves are not tied to models, but every policy method takes the framework's `User` record as its first argument and is called through it (`user.authorize(..)`), which would pull `laravel` and `crate::models` into the application layer.
 
@@ -1121,6 +1334,9 @@ impl RequestGuard for ApiTokenGuard {
         let Some(token) = request.bearer_token() else {
             return Ok(None);
         };
+        if !looks_like_a_token(token) {
+            return Ok(None);
+        }
         let hash = hash_token(token);
         let Some(record) =
             PersonalAccessTokenRecord::first_where(PersonalAccessTokenRecord::token_hash.eq(hash)).await?
@@ -1133,7 +1349,29 @@ impl RequestGuard for ApiTokenGuard {
         User::find(record.user_id).await
     }
 }
+
+/// Issued tokens are 64 ASCII letters and digits; any other text is refused without a query.
+fn looks_like_a_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::looks_like_a_token;
+
+    #[test]
+    fn only_well_formed_tokens_are_looked_up() {
+        assert!(looks_like_a_token(&"a1B2".repeat(16)));
+        assert!(!looks_like_a_token(&"a".repeat(63)));
+        assert!(!looks_like_a_token(&"a".repeat(65)));
+        assert!(!looks_like_a_token(&format!("{}-", "a".repeat(63))));
+        assert!(!looks_like_a_token(&"\u{1EBF}".repeat(64)));
+        assert!(!looks_like_a_token(""));
+    }
+}
 ```
+
+  The shape check (review finding D4) keeps arbitrary bearer strings — scanners, other systems' JWTs — away from the database: `laravel::str::random` draws from the 62 ASCII letters and digits (`laravel-rust-core-0.2.0\src\str\random.rs:34`), so no issued token is ever refused by it. This is the one lib test of the infrastructure layer (`cargo test --lib infrastructure::`). A feature test that stores a token row by hand uses a plain token of 64 ASCII letters or digits, for example `"e".repeat(64)` (D12).
 
 - Protected routes sit in `route.middleware(Authenticate::via::<ApiTokenGuard>()).group(..)` with `use laravel::auth::Authenticate;`. Handlers take `Authenticated(user): Authenticated<User>` and convert it with `crate::http::actor::actor(&user)?`:
 
@@ -1152,7 +1390,24 @@ pub fn actor(user: &User) -> laravel::Result<Actor> {
 - **Why a guest gets `401` and not a redirect.** The framework answers a rejected guest with a plain `401` when the request expects JSON or when no `#[laravel::auth::page(login)]` handler is registered, and redirects to the login page otherwise (Context). This application registers no login page and MUST NOT register one; that is what keeps the `401` independent of the client's `Accept` header. Feature tests that expect `401` still send `Accept: application/json` (`.header("accept", "application/json")`), so they hold under either condition.
 - Log out reads the token from `request.bearer_token()` and revokes it; when the header is absent (only possible under `acting_as` in tests) the handler returns `204` without calling the use case.
 - A failed log in is a `422` on `email` (the framework's own convention for failed logins), not a `401`.
-- `POST /auth/register` and `POST /auth/login` share `Throttle::per_minute(10).bucket("auth")` with `use laravel::http::middleware::Throttle;` (`<fw-docs>\rate-limiting.md:29-74`). Both routes are outside the authenticated group, so the counter is keyed by the client's IP address.
+- **Two limits** (owner decision B5).
+  - *Per client:* `POST /auth/register` and `POST /auth/login` share `Throttle::per_minute(60).bucket("auth")` with `use laravel::http::middleware::Throttle;` (`<fw-docs>\rate-limiting.md:29-74`). Both routes are outside the authenticated group, so the counter is keyed by the client's IP address. Sixty per minute is what a campus NAT — many students behind one address — can live with; it no longer protects a single account, which is the second limit's job.
+  - *Per e-mail address, log in only:* five attempts per minute for one address, failed and successful attempts alike, whatever client they come from. It is **HTTP-layer code**, not a port: `be/src/http/throttles.rs` calls the framework's rate limiter (`<fw-docs>\rate-limiting.md:207-225`: `rate_limit::attempt` "produces the same `429` response as `Throttle`"), and the handler calls it after `Valid(form)` and before the use case. The application layer stays framework-free and knows nothing about rate limits; the cost is that another entry point calling `log_in` would have to apply the limit itself.
+
+```rust
+// be/src/http/throttles.rs (copy verbatim)
+use laravel::rate_limit::{self, Limit};
+
+/// Counts one log-in attempt for the e-mail address; the sixth within a minute is answered with 429.
+pub async fn log_in_attempt(email: &str) -> laravel::Result<()> {
+    let key = format!("login:{}", email.trim().to_lowercase());
+    rate_limit::attempt(&key, Limit::per_minute(5)).await??;
+
+    Ok(())
+}
+```
+
+  The key is built from the trimmed, lowercased text exactly as `EmailAddress::parse` normalises it, so `LAN@Example.com` and `lan@example.com` share one counter. A request that fails transport validation never reaches the call and is not counted. Behind a reverse proxy the per-client key is the proxy's address until `trust_proxies` is configured in `be/src/app.rs`, which this change does not touch (`<fw-docs>\deployment.md:101`; Risks, Owner actions).
 - Input structs use `#[validate(anyone)]` everywhere; authentication is enforced by the route group, authorization by the use case. `#[validate(authenticated)]` is not used, so there is exactly one place that authenticates.
 
 ### D9. Certificate storage: the framework's private disk behind a port
@@ -1199,15 +1454,15 @@ impl CertificateFileStore for DiskCertificateFileStore {
 }
 ```
 
-The stored name is `laravel::str::random(40)` plus the extension the framework derived from the file's bytes; nothing of the uploaded file name is used. The handler extracts `bytes`, `extension` and `content_type` from the validated `UploadedFile` (both derived from file content by the framework, never from the client's file name or declared type) and passes them in `CertificateUpload`; the 5120 KB cap makes in-memory handling safe and is below the framework's 16 MB form limit. Files are served only through the admin use case (`read_shop_certificate`), never by URL, and never to the owner.
+The stored name is `laravel::str::random(40)` plus the extension the framework derived from the file's bytes; nothing of the uploaded file name is used. The handler extracts `bytes`, `extension` and `content_type` from the validated `UploadedFile` (both derived from file content by the framework, never from the client's file name or declared type) and passes them in `CertificateUpload`; the cap of 5 242 880 bytes (5120 KiB) makes in-memory handling safe and is below the framework's 16 MB form limit. Files are served only through the admin use case (`read_shop_certificate`), never by URL, and never to the owner. A PDF is stored and served byte for byte: `Content-Disposition: attachment` and `nosniff` (D11) protect the browser origin, not the PDF reader the admin opens the file with (Risks).
 
 Rejected: calling `UploadedFile::store` in the handler (the use case could not order "validate → store → persist → clean up"), and the `public` disk (certificates are personal documents).
 
 ### D10. Persistence
 
-**Migrations** (forward-only, fixed names, function shape per `<fw-docs>\migrations.md:43-62`; every file has `use laravel::db::AnyTransaction;`, and files 1 and 3 also `use laravel::db::col;`):
+**Migrations** (forward-only, fixed names, function shape per `<fw-docs>\migrations.md:43-62`; every file has `use laravel::db::AnyTransaction;`, and files 1, 3 and 4 also `use laravel::db::col;`). Files 1 and 3 run raw statements after the schema call (`tx.query(sql).statement().await?`, `<fw-docs>\migrations.md:143-163`), so their `migrate` body is the block below followed by `Ok(())`; the body of files 2 and 4 is the single `tx.schema().create("<table>", |table| { .. }).await` expression of the scaffold form.
 
-`2026_12_07_000001_add_role_to_users_table.rs`
+`2026_12_07_000001_add_role_to_users_table.rs` — the complete function body:
 
 ```rust
 tx.schema()
@@ -1215,8 +1470,16 @@ tx.schema()
         table.string("role").length(20).default("buyer");
         table.check("users_role_check", col("role").is_in(["buyer", "shop_owner", "admin"]));
     })
-    .await
+    .await?;
+tx.query("UPDATE users SET email = lower(email)").statement().await?;
+tx.query("ALTER TABLE users ADD CONSTRAINT users_email_lowercase_check CHECK (email = lower(email))")
+    .statement()
+    .await?;
+
+Ok(())
 ```
+
+The two statements close review finding D2: look-ups lowercase the address (`EmailAddress::parse`), so the stored column must be lowercase too or the existing unique index would accept `Lan@x.vn` beside `lan@x.vn`. The `UPDATE` fails on a database that already holds two addresses differing only in letter case; that is the wanted outcome (the owner resolves the duplicate by hand, Migration Plan). The constraint is raw SQL because a CHECK compares the column with a function of itself, which the blueprint's `check` was not verified to express.
 
 `2026_12_07_000002_create_personal_access_tokens_table.rs`
 
@@ -1229,7 +1492,7 @@ table.timestamps();
 table.index(["user_id"]);
 ```
 
-`2026_12_07_000003_create_shops_table.rs`
+`2026_12_07_000003_create_shops_table.rs` — the closure body of `tx.schema().create("shops", |table| { .. }).await?;`, then the raw statement, then `Ok(())`:
 
 ```rust
 table.id();
@@ -1242,6 +1505,7 @@ table.time("opens_at");
 table.time("closes_at");
 table.string("phone").length(20).nullable();
 table.string("verification_status").length(20);
+table.boolean("awaiting_review");
 table.text("rejection_reason").nullable();
 table.timestamp("submitted_at");
 table.timestamp("reviewed_at").nullable();
@@ -1249,7 +1513,7 @@ table.foreign_id("reviewed_by").nullable().references("users").null_on_delete();
 table.big_integer("version").default(0);
 table.timestamps();
 table.unique(["owner_id"]);
-table.index(["verification_status", "submitted_at", "id"]);
+table.index(["awaiting_review", "submitted_at", "id"]);
 table.check(
     "shops_verification_status_check",
     col("verification_status").is_in(["pending", "verified", "rejected"]),
@@ -1260,8 +1524,23 @@ table.check("shops_opening_hours_check", col("opens_at").lt(col("closes_at")));
 table.check(
     "shops_rejection_reason_check",
     (col("verification_status").eq("rejected") & col("rejection_reason").is_not_null())
-        | (col("verification_status").ne("rejected") & col("rejection_reason").is_null()),
+        | (col("verification_status").eq("pending") & col("rejection_reason").is_null())
+        | col("verification_status").eq("verified"),
 );
+```
+
+```rust
+// after the `create` call of file 3
+tx.query(
+    "ALTER TABLE shops ADD CONSTRAINT shops_awaiting_review_check CHECK (\
+     (verification_status = 'pending' AND awaiting_review) \
+     OR (verification_status = 'rejected' AND NOT awaiting_review) \
+     OR verification_status = 'verified')",
+)
+.statement()
+.await?;
+
+Ok(())
 ```
 
 `2026_12_07_000004_create_shop_documents_table.rs`
@@ -1269,20 +1548,24 @@ table.check(
 ```rust
 table.id();
 table.foreign_id("shop_id").constrained().cascade_on_delete();
+table.string("slot").length(20);
 table.string("certificate_number").length(100);
 table.date("expires_on");
 table.string("file_path");
 table.string("content_type").length(100);
 table.timestamps();
-table.unique(["shop_id"]);
+table.unique(["shop_id", "slot"]);
+table.check("shop_documents_slot_check", col("slot").is_in(["current", "renewal"]));
 ```
 
 Data-model decisions:
 
-- The CHECK constraints repeat the domain's invariants so that a write that bypasses the domain (a console command, a manual fix) cannot store a state the mapping in D10 would reject. `rejection_reason` is non-null exactly when the status is `rejected`.
+- The CHECK constraints repeat the domain's invariants so that a write that bypasses the domain (a console command, a manual fix) cannot store a state the mapping in D10 would reject. `rejection_reason` is non-null when the status is `rejected`, null when it is `pending`, and free when it is `verified` (a verified shop keeps the reason of a refused renewal, owner decision B4).
+- **Renewal storage** (owner decision B4, the smallest model without a new table or endpoint). A shop has one document row with `slot = 'current'` — the approved certificate, or the only one while the shop is pending or rejected — and at most one row with `slot = 'renewal'`, the replacement that waits for review while the shop stays verified; `unique(shop_id, slot)` enforces "at most one of each". `shops.awaiting_review` is the stored form of `Shop::is_awaiting_review()`: true for every pending shop and for a verified shop with a renewal row. It is denormalised on purpose so the review queue is one indexed scan over one table; `shops_awaiting_review_check` ties it to the status where a CHECK can (pending ⇒ true, rejected ⇒ false). For a verified shop "the flag is true exactly when a renewal row exists" spans two tables and cannot be a CHECK; it holds because `DbShopRepository::save` writes both in one transaction (Risks).
+- `shops_awaiting_review_check` is raw SQL because inlining a boolean literal into a CHECK through the blueprint's `check` was not verified in the framework source; the statement uses the bare column as a boolean, which PostgreSQL accepts.
 - `shops.owner_id` uses `restrict_on_delete()`: a user who owns a shop cannot be deleted, so a shop row and its certificate file are never orphaned by a cascade. `personal_access_tokens.user_id` cascades (tokens die with the user); `shops.reviewed_by` is set to NULL when the reviewing admin is deleted. This change has no account-deletion feature.
 - `shops.version` is the optimistic-concurrency counter (default 0, incremented by every `save`).
-- The queue index covers the queue's filter and its complete ordering: `(verification_status, submitted_at, id)`.
+- The queue index covers the queue's filter and its complete ordering: `(awaiting_review, submitted_at, id)`.
 - `table.timestamp` is a PostgreSQL `timestamp` without time zone. It is correct only while every write goes through the framework, which writes UTC; a manual SQL write in a session with another time zone would be misread.
 
 **Records** (`#[model]`; new ones carry the `Record` suffix and an explicit table so they are never mistaken for domain entities; `User` keeps its name because the framework's auth types are bound to it):
@@ -1304,13 +1587,13 @@ pub struct PersonalAccessTokenRecord { pub id: u64, pub user_id: u64, pub token_
 #[model(table = "shops")]
 pub struct ShopRecord { pub id: u64, pub owner_id: u64, pub name: String, pub address: String, pub latitude: f64, pub longitude: f64,
                         pub opens_at: Time, pub closes_at: Time, pub phone: Option<String>, pub verification_status: String,
-                        pub rejection_reason: Option<String>, pub submitted_at: Timestamp, pub reviewed_at: Option<Timestamp>,
+                        pub awaiting_review: bool, pub rejection_reason: Option<String>, pub submitted_at: Timestamp, pub reviewed_at: Option<Timestamp>,
                         pub reviewed_by: Option<u64>, #[default] pub version: u64,
                         pub created_at: Timestamp, pub updated_at: Timestamp }
 
 // models/shop_document.rs
 #[model(table = "shop_documents")]
-pub struct ShopDocumentRecord { pub id: u64, pub shop_id: u64, pub certificate_number: String, pub expires_on: Date,
+pub struct ShopDocumentRecord { pub id: u64, pub shop_id: u64, pub slot: String, pub certificate_number: String, pub expires_on: Date,
                                 pub file_path: String, pub content_type: String, pub created_at: Timestamp, pub updated_at: Timestamp }
 ```
 
@@ -1434,11 +1717,13 @@ async fn insert(&self, shop: NewShop) -> Result<Shop, InsertError> {
             closes_at: profile.opening_hours().closes_at(),
             phone: profile.phone().map(str::to_owned),
             verification_status: "pending",
+            awaiting_review: true,
             submitted_at: shop.submitted_at,
         })
         .await?;
         let document = create!(ShopDocumentRecord {
             shop_id: record.id,
+            slot: "current",
             certificate_number: certificate.number(),
             expires_on: certificate.expires_on(),
             file_path: certificate.file_path(),
@@ -1451,7 +1736,7 @@ async fn insert(&self, shop: NewShop) -> Result<Shop, InsertError> {
     .await;
 
     match created {
-        Ok((record, document)) => Ok(to_shop(record, document)?),
+        Ok((record, document)) => Ok(to_shop(record, vec![document])?),
         Err(error) if laravel::db::is_unique_violation(&error) => Err(InsertError::Duplicate),
         Err(error) => Err(InsertError::Port(PortError::new(error))),
     }
@@ -1462,6 +1747,7 @@ async fn save(&self, shop: &Shop) -> Result<Shop, SaveError> {
     let loaded_version = shop.version();
     let profile = shop.profile();
     let certificate = shop.certificate();
+    let renewal = shop.renewal();
 
     let saved = laravel::db::transaction(async |_| {
         let changed = update!(ShopRecord::query()
@@ -1474,6 +1760,7 @@ async fn save(&self, shop: &Shop) -> Result<Shop, SaveError> {
             closes_at: profile.opening_hours().closes_at(),
             phone: profile.phone().map(str::to_owned),
             verification_status: shop.status().as_str(),
+            awaiting_review: shop.is_awaiting_review(),
             rejection_reason: shop.rejection_reason().map(str::to_owned),
             submitted_at: shop.submitted_at(),
             reviewed_at: shop.reviewed_at(),
@@ -1485,54 +1772,84 @@ async fn save(&self, shop: &Shop) -> Result<Shop, SaveError> {
             return Ok(None);
         }
 
-        update!(ShopDocumentRecord::query().filter(ShopDocumentRecord::shop_id.eq(id)) {
+        update!(ShopDocumentRecord::query()
+            .filter(ShopDocumentRecord::shop_id.eq(id) & ShopDocumentRecord::slot.eq("current")) {
             certificate_number: certificate.number(),
             expires_on: certificate.expires_on(),
             file_path: certificate.file_path(),
             content_type: certificate.content_type(),
         })
         .await?;
+        ShopDocumentRecord::query()
+            .filter(ShopDocumentRecord::shop_id.eq(id) & ShopDocumentRecord::slot.eq("renewal"))
+            .delete()
+            .await?;
+        if let Some(renewal) = renewal {
+            create!(ShopDocumentRecord {
+                shop_id: id,
+                slot: "renewal",
+                certificate_number: renewal.number(),
+                expires_on: renewal.expires_on(),
+                file_path: renewal.file_path(),
+                content_type: renewal.content_type(),
+            })
+            .await?;
+        }
 
         let Some(record) = ShopRecord::find(id).await? else {
             return Ok(None);
         };
-        let Some(document) = ShopDocumentRecord::first_where(ShopDocumentRecord::shop_id.eq(id)).await? else {
-            return Err(laravel::Error::msg("shop document is missing"));
-        };
+        let documents = ShopDocumentRecord::query().filter(ShopDocumentRecord::shop_id.eq(id)).get().await?;
 
-        Ok(Some((record, document)))
+        Ok(Some((record, documents)))
     })
     .await
     .map_err(PortError::new)?;
 
     match saved {
-        Some((record, document)) => Ok(to_shop(record, document)?),
+        Some((record, documents)) => Ok(to_shop(record, documents)?),
         None => Err(SaveError::Stale),
     }
 }
 ```
+
+`save` writes the aggregate's whole state: the shop row (guarded by the version), the `current` document row, and the `renewal` row, which is deleted and — when the aggregate has a renewal — written again. A promoted renewal therefore arrives as "the `current` row now holds the renewal's values and no `renewal` row exists"; a discarded one as "no `renewal` row exists".
 
 The guarded `UPDATE … WHERE id = ? AND version = ?` is what makes `save` safe under PostgreSQL's default isolation: the second of two concurrent saves waits for the first, then matches zero rows. Zero affected rows means "stale" (or the row is gone) and nothing else is written.
 
 Other adapters:
 
 - `DbAccessTokenStore`: `pub fn hash_token(plain: &str) -> String { hex::encode(Sha256::digest(plain.as_bytes())) }` in the same file (with `use sha2::{Digest, Sha256};`); `issue` generates `laravel::str::random(64)`, creates a `PersonalAccessTokenRecord` (`user_id`, `token_hash: hash_token(&token)`, `expires_at` per D8) and returns the plain token; `revoke` runs `PersonalAccessTokenRecord::query().filter(PersonalAccessTokenRecord::token_hash.eq(hash_token(plain_token))).delete().await`.
-- `SystemClock`: `now()` = `laravel::now().timestamp()`; `today()` = `laravel::now().in_tz("Asia/Ho_Chi_Minh").map(|local| local.date()).unwrap_or_else(|_| laravel::time::today())`.
-- `infrastructure/shop/mapping.rs`: `pub(super) fn to_shop(record: ShopRecord, document: ShopDocumentRecord) -> Result<Shop, PortError>` — `GeoPoint::new`, `OpeningHours::new(record.opens_at, record.closes_at)`, `ShopProfile::new(&record.name, &record.address, location, hours, record.phone.as_deref())`, `FoodSafetyCertificate::restore(..)`, `VerificationStatus::parse(..).ok_or_else(|| PortError::new("unknown verification status"))`, then `Shop::restore(ShopSnapshot { .., version: record.version })`; rule violations become `PortError::new(violation)` (corrupt stored data is an infrastructure failure).
-- `DbShopRepository` reads: `find_by_id` = `ShopRecord::find(id.0)`; `find_by_owner` = `ShopRecord::first_where(ShopRecord::owner_id.eq(owner.0))`; both then load `ShopDocumentRecord::first_where(ShopDocumentRecord::shop_id.eq(record.id))` (a missing document is `PortError::new("shop document is missing")`) and call `to_shop`.
-- `DbShopReviewQueries::pending(limit)`: `ShopRecord::query().filter(ShopRecord::verification_status.eq("pending")).order_by(ShopRecord::submitted_at).order_by(ShopRecord::id).limit(limit).get()`; then one query each for `ShopDocumentRecord` (`shop_id.is_in(ids)`) and `User` (`id.is_in(owner_ids)`), joined in memory in the order of the shop rows (three queries, no N+1). A shop whose document or owner is missing is a `PortError`.
+- `SystemClock`: `now()` = `laravel::now().timestamp()`; `today()` = `jiff::tz::offset(7).to_datetime(laravel::now().timestamp()).date()` — the calendar date at the fixed offset UTC+07:00 (`jiff-1.1.0\src\tz\mod.rs:360` `offset(hours: i8) -> Offset`, `jiff-1.1.0\src\tz\offset.rs:457` `Offset::to_datetime(self, timestamp) -> civil::DateTime`). No time-zone database is consulted, so a container without tzdata cannot shift the expiry rules by a day (review finding D3); Việt Nam has used UTC+07:00 without daylight saving time since 1975.
+- `infrastructure/shop/mapping.rs`: `pub(super) fn to_shop(record: ShopRecord, documents: Vec<ShopDocumentRecord>) -> Result<Shop, PortError>` — the document with `slot == "current"` is required (`PortError::new("shop document is missing")` otherwise); the one with `slot == "renewal"` is optional, and when it exists while the status is not `verified` the result is `PortError::new("only a verified shop has a renewal")`. Then `GeoPoint::new`, `OpeningHours::new(record.opens_at, record.closes_at)`, `ShopProfile::new(&record.name, &record.address, location, hours, record.phone.as_deref())`, `FoodSafetyCertificate::restore(..)` for each document, `VerificationStatus::parse(..).ok_or_else(|| PortError::new("unknown verification status"))`, then `Shop::restore(ShopSnapshot { .., renewal, version: record.version })`; rule violations become `PortError::new(violation)` (corrupt stored data is an infrastructure failure). `record.awaiting_review` is not read: the aggregate derives it.
+- `DbShopRepository` reads: `find_by_id` = `ShopRecord::find(id.0)`; `find_by_owner` = `ShopRecord::first_where(ShopRecord::owner_id.eq(owner.0))`; both then load `ShopDocumentRecord::query().filter(ShopDocumentRecord::shop_id.eq(record.id)).get()` and call `to_shop`.
+- `DbShopReviewQueries::pending(limit)`: `ShopRecord::query().filter(ShopRecord::awaiting_review.eq(true)).order_by(ShopRecord::submitted_at).order_by(ShopRecord::id).limit(limit).get()`; then one query each for `ShopDocumentRecord` (`shop_id.is_in(ids)`, both slots) and `User` (`id.is_in(owner_ids)`), joined in memory in the order of the shop rows (three queries, no N+1). A shop whose `current` document or owner is missing is a `PortError`. This is the query-capability cost named in D1: a join the database could do is done in memory because the port returns aggregates, which is acceptable for a queue capped at 100 rows.
 
-**Seeder** (`be/database/seeders/mod.rs`): keep the test user; the admin account is created only outside production, decided by one pure function that a unit test covers:
+**Seeder** (`be/database/seeders/mod.rs`, owner decision B1; the complete file). Accounts are seeded only in the `local` and `testing` environments — not in `staging`, not in `production`, not in an environment the framework does not know. The admin account is seeded only when the environment variable `SEED_ADMIN_PASSWORD` holds a non-empty value, and that value is its password; without it no admin exists.
 
 ```rust
+use laravel::config::Section;
 use laravel::config::app::Environment;
 use laravel::db::seeder;
 use laravel::model::create;
 
 use crate::models::User;
 
+/// Settings of the database seeder, read from the environment.
+#[derive(Clone, Section)]
+pub struct Seeding {
+    /// Password of the seeded admin account; no admin is seeded without it.
+    #[env("SEED_ADMIN_PASSWORD")]
+    pub admin_password: Option<String>,
+}
+
 #[seeder(default, without_events)]
 pub async fn database() -> laravel::Result<()> {
+    let config = laravel::config();
+    if !seeds_demo_accounts(&config.app.env) {
+        return Ok(());
+    }
+
     // User::factory().count(10).create().await?;
 
     create!(User::factory() {
@@ -1541,20 +1858,45 @@ pub async fn database() -> laravel::Result<()> {
     })
     .await?;
 
-    if seeds_admin_account(&laravel::config().app.env) {
-        User::factory().admin().create().name("Admin").email("admin@example.com").await?;
+    if let Some(plain) = config.section::<Seeding>().admin_password.clone() {
+        let password = laravel::hash::make(plain.as_str()).await?;
+        create!(User {
+            name: "Admin",
+            email: "admin@example.com",
+            password,
+            role: "admin",
+        })
+        .await?;
     }
 
     Ok(())
 }
 
-/// The demo admin account exists only outside production.
-fn seeds_admin_account(environment: &Environment) -> bool {
-    !environment.is_production()
+/// Demo accounts exist only where no real user data lives.
+fn seeds_demo_accounts(environment: &Environment) -> bool {
+    matches!(environment, Environment::Local | Environment::Testing)
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::config::app::Environment;
+
+    use super::seeds_demo_accounts;
+
+    #[test]
+    fn demo_accounts_are_seeded_only_in_local_and_testing() {
+        assert!(seeds_demo_accounts(&Environment::Local));
+        assert!(seeds_demo_accounts(&Environment::Testing));
+        assert!(!seeds_demo_accounts(&Environment::Staging));
+        assert!(!seeds_demo_accounts(&Environment::Production));
+    }
 }
 ```
 
-The seeded admin's password is the factory's `password`. How a production admin is created is out of scope (Open Questions).
+- The section is a derived configuration section (`<fw-docs>\configuration.md:164-229`): no registration, read with `laravel::config().section::<Seeding>()`; a missing or empty variable is `None` (`laravel-rust-core-0.2.0\src\config\env.rs:107-125`). It is read through the framework's configuration and not through `std::env::var`, because a test sets it with `app::testing::configure().with_env("SEED_ADMIN_PASSWORD", "..")` (`<fw-docs>\configuration.md:259-279`), which does not change the process environment (`…\config\env.rs:60-64`).
+- The password is hashed with `laravel::hash::make` and the hash is passed to `create!` as the `password` value, the form of `<fw-docs>\hashing.md:35-58`; the seeder stores no plain password. The variable is set by the owner in the local environment file; this change writes no `.env*` file and does not add the variable to `be/.env.example` (Owner actions).
+- The comment line of the scaffold stays where it is. The feature tests of the seeder (`tests/auth.rs`, D12) run it through `app.seed(..)` with and without the variable. The branch "not local, not testing" is covered by the unit test of `seeds_demo_accounts` only: a feature test cannot switch the environment away from `testing` without leaving the test database settings.
+- How a production admin is created is out of scope (Open Questions).
 
 ### D11. HTTP layer
 
@@ -1590,7 +1932,7 @@ pub fn routes(route: &mut Router) {
 
     route
         .prefix("/auth")
-        .middleware(Throttle::per_minute(10).bucket("auth"))
+        .middleware(Throttle::per_minute(60).bucket("auth"))
         .group(|route| {
             route.post("/register", registrations::store);
             route.post("/login", access_tokens::store);
@@ -1619,7 +1961,7 @@ pub fn routes(route: &mut Router) {
 
 The existing `use` lines of `be/src/routes/api.rs` stay; the four lines above are added to them. Multipart endpoints use `POST` (file replacement is modelled as creating a new certificate for the shop). There is no `/admin` middleware: the `Admin` role is checked in the use case, like every other role; `/admin` groups endpoints by audience (D2).
 
-**Transport validation vs business rules**: input structs check presence, type and a coarse size cap only; exact limits, formats and cross-field rules live in the domain and come back as `422` field errors through D7. The two exceptions are the certificate file's type and size (`mimes`, `max_kilobytes`): they need the framework's content sniffing and the multipart parser, so they are transport rules. The framework's `unique(Model::col)`, `exists(..)` and `fills = Model` are not used in `src/http/`.
+**Transport validation vs business rules** (the boundary is normative in spec `api-error-responses`, "Order of checks", and each capability lists its caps): input structs check presence, type and a coarse length cap only (`max_length` counts `chars()`, `<fw-http>\validation\text.rs:30`, and no cap is lower than the field's business limit); exact limits, formats, numeric ranges including finiteness, and cross-field rules live in the domain and come back as `422` field errors through D7. The certificate file's type and size (`mimes`, `max_kilobytes(5120)` = 5 242 880 bytes) are transport rules: they need the framework's content sniffing and the multipart parser. Consequence, tested in `tests/api.rs`: a buyer who posts a 121-character name gets `403` (the name is a business rule, the role comes first), a buyer who posts a text file as certificate gets `422` (the file type is transport), and a 501-character reason for a shop with nothing to review gets `409`. The framework's `unique(Model::col)`, `exists(..)` and `fills = Model` are not used in `src/http/`.
 
 Input structs (all `#[laravel::input]` + `#[validate(anyone)]`; `Valid<T>` is the last handler argument):
 
@@ -1724,11 +2066,52 @@ pub async fn store(
     Ok(Created(ShopResource::new(&shop)))
 }
 
+// be/src/http/handlers/access_tokens.rs
+use laravel::http::NoContent;
+use laravel::prelude::*;
+
+use crate::application::identity::{AccessTokenStore, AccountRepository, LogIn, PasswordHasher, log_in, log_out};
+use crate::http::errors::api_error;
+use crate::http::resources::AuthResource;
+use crate::http::throttles::log_in_attempt;
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct StoreAccessToken {
+    #[transform(lowercase)]
+    #[validate(required, max_length(255))]
+    pub email: String,
+    #[validate(required, max_length(255))]
+    pub password: String,
+}
+
+pub async fn store(
+    accounts: Inject<dyn AccountRepository>,
+    hasher: Inject<dyn PasswordHasher>,
+    tokens: Inject<dyn AccessTokenStore>,
+    Valid(form): Valid<StoreAccessToken>,
+) -> laravel::Result<Json<AuthResource>> {
+    log_in_attempt(&form.email).await?;
+
+    let input = LogIn { email: form.email, password: form.password };
+    let logged_in = log_in(&*accounts, &*hasher, &*tokens, input).await.map_err(api_error)?;
+
+    Ok(Json(AuthResource::new(&logged_in.account, logged_in.token)))
+}
+
+pub async fn destroy(tokens: Inject<dyn AccessTokenStore>, request: Request) -> laravel::Result<NoContent> {
+    if let Some(token) = request.bearer_token() {
+        log_out(&*tokens, token).await.map_err(api_error)?;
+    }
+
+    Ok(NoContent)
+}
+
 // be/src/http/handlers/admin/shop_approvals.rs
 use laravel::prelude::*;
 
 use crate::application::shared::Clock;
-use crate::application::shop::{ShopRepository, approve_shop};
+use crate::application::shop::{CertificateFileStore, ShopRepository, approve_shop};
 use crate::domain::shop::ShopId;
 use crate::http::actor::actor;
 use crate::http::errors::api_error;
@@ -1745,11 +2128,12 @@ pub struct StoreShopApproval {
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     shops: Inject<dyn ShopRepository>,
+    files: Inject<dyn CertificateFileStore>,
     clock: Inject<dyn Clock>,
     Params(shop): Params<u64>,
     Valid(form): Valid<StoreShopApproval>,
 ) -> laravel::Result<Json<ShopResource>> {
-    let shop = approve_shop(&*shops, &*clock, &actor(&user)?, ShopId(shop), form.version)
+    let shop = approve_shop(&*shops, &*files, &*clock, &actor(&user)?, ShopId(shop), form.version)
         .await
         .map_err(api_error)?;
 
@@ -1774,13 +2158,15 @@ pub async fn show(
 ) -> laravel::Result<Response> {
     let file = read_shop_certificate(&*shops, &*files, &actor(&user)?, ShopId(shop)).await.map_err(api_error)?;
     let disposition = format!("attachment; filename=\"certificate-{shop}.{}\"", extension_of(&file.content_type));
+    let version = file.version.to_string();
 
     Ok(file
         .bytes
         .with_header("content-type", file.content_type)
         .with_header("content-disposition", disposition)
         .with_header("x-content-type-options", "nosniff")
-        .with_header("cache-control", "private, no-store"))
+        .with_header("cache-control", "private, no-store")
+        .with_header("x-shop-version", version))
 }
 
 fn extension_of(content_type: &str) -> &'static str {
@@ -1791,18 +2177,24 @@ fn extension_of(content_type: &str) -> &'static str {
         _ => "bin",
     }
 }
-
-// be/src/http/handlers/access_tokens.rs
-pub async fn destroy(tokens: Inject<dyn AccessTokenStore>, request: Request) -> laravel::Result<NoContent> {
-    if let Some(token) = request.bearer_token() {
-        log_out(&*tokens, token).await.map_err(api_error)?;
-    }
-
-    Ok(NoContent)
-}
 ```
 
-`with_header` is a method of the `IntoResponse` trait; `use laravel::http::IntoResponse;` is written explicitly in the download handler (it compiles whether or not the prelude also re-exports the trait). The four download headers make the browser save the file instead of rendering it, forbid content sniffing and keep the personal document out of caches.
+`with_header` is a method of the `IntoResponse` trait; `use laravel::http::IntoResponse;` is written explicitly in the download handler (it compiles whether or not the prelude also re-exports the trait). The first four download headers make the browser save the file instead of rendering it, forbid content sniffing and keep the personal document out of caches.
+
+**The reviewed version travels with the document** (owner decision B3). The fifth header, `X-Shop-Version`, is the version of the shop whose document these bytes are. The review client sends exactly that value as `version` with its approval or rejection, so a decision is bound to the document the admin opened, not to whatever the queue showed later: when the owner replaces the certificate after the download, every later decision that carries the downloaded version answers `409`, even if the admin reloaded the queue in between (spec `shop-verification`, "Decisions are bound to the reviewed version"). The `version` of a queue entry stays in the JSON: it tells the client whether its downloaded document is still the current one.
+
+A browser on another origin can read a response header only when CORS exposes it. `be/src/config/cors.rs:13` has `exposed_headers: Vec::new()`; the field is a `Vec<HeaderName>` (`laravel-rust-core-0.2.0\src\config\cors.rs:50`, `<fw-docs>\routing.md:683-720`), so this change sets it — the single edit under `be/src/config/`:
+
+```rust
+// be/src/config/cors.rs — add the import, change the one field; every other line stays
+use laravel::http::header::HeaderName;
+
+        exposed_headers: vec![HeaderName::from_static("x-shop-version")],
+```
+
+`laravel::http::header` is the `http` crate's `header` module (`laravel-rust-0.2.0\src\http.rs:29-33`); `HeaderName::from_static` takes a lowercase name (`http-1.6.0\src\header\name.rs:1240`). The CORS middleware then adds `Access-Control-Expose-Headers: x-shop-version` to every non-preflight response of a path it covers, whether or not the request carried an `Origin` header (`<fw-http>\http\middleware\cors.rs:110-137`), which is what the feature test asserts.
+
+`shop::update`, `admin::shop_approvals::store` and `admin::shop_rejections::store` inject `files: Inject<dyn CertificateFileStore>` right after `shops` and pass `&*files` as the use case's second argument (D6): each of them can discard a certificate file.
 
 Argument order in every handler: `Authenticated<User>`, then `Inject<..>` ports, then `Params<..>`, then `Valid<..>` or `Request` last. A `{shop}` that is not a number is a `404` from `Params<u64>`.
 
@@ -1822,18 +2214,19 @@ pub struct ShopResource {
     pub opens_at: String, pub closes_at: String, pub phone: Option<String>,
     pub verification_status: &'static str, pub rejection_reason: Option<String>,
     pub submitted_at: String, pub reviewed_at: Option<String>, pub certificate: CertificateResource,
+    pub pending_certificate: Option<CertificateResource>,
 }
-impl ShopResource { pub fn new(shop: &Shop) -> Self; }
+impl ShopResource { pub fn new(shop: &Shop) -> Self; }                     // pending_certificate = shop.renewal()
 // resources/shop_review.rs
 pub struct ShopOwnerResource { pub name: String, pub email: String }
 impl ShopOwnerResource { pub fn new(name: &str, email: &str) -> Self; }
-pub struct ShopReviewResource { pub shop: ShopResource, pub owner: ShopOwnerResource, pub certificate_expired: bool, pub version: u64 }
-impl ShopReviewResource { pub fn new(item: &ShopReviewItem) -> Self; }      // version = item.shop.version()
+pub struct ShopReviewResource { pub kind: &'static str, pub shop: ShopResource, pub owner: ShopOwnerResource, pub certificate_expired: bool, pub version: u64 }
+impl ShopReviewResource { pub fn new(item: &ShopReviewItem) -> Self; }      // kind = item.kind.as_str(); version = item.shop.version()
 pub struct ShopReviewCollection { pub data: Vec<ShopReviewResource> }
 impl ShopReviewCollection { pub fn new(items: &[ShopReviewItem]) -> Self; }
 ```
 
-Formatting: `submitted_at`/`reviewed_at` = `Timestamp::to_string()` (RFC 3339 UTC, e.g. `2026-12-07T03:00:00Z`); `expires_on` = `Date::to_string()` (`YYYY-MM-DD`); times via `opens_at_text()`/`closes_at_text()`; `Option` fields serialize as `null` (no `skip_serializing_if`). `reviewed_by` and `file_path` are never exposed. `version` appears only on the review-queue entry, the one place a client needs it.
+Formatting: `submitted_at`/`reviewed_at` = `Timestamp::to_string()` (RFC 3339 UTC, e.g. `2026-12-07T03:00:00Z`); `expires_on` = `Date::to_string()` (`YYYY-MM-DD`); times via `opens_at_text()`/`closes_at_text()`; `Option` fields serialize as `null` (no `skip_serializing_if`). `reviewed_by` and `file_path` are never exposed. `certificate` is the approved certificate (or the only one while the shop is pending or rejected); `pending_certificate` is the replacement that waits for review and is `null` otherwise. In a review entry, `kind` is `"shop"` or `"certificate_renewal"` and `certificate_expired` refers to the certificate under review (`shop.certificate` for kind `shop`, `shop.pending_certificate` for kind `certificate_renewal`). `version` appears on the review-queue entry and in the download's `X-Shop-Version` header, the two places a client needs it. The resource tests in `src/http/resources/` build their shops with the helpers of `application/shop/fakes.rs` only (`sample_shop`, `restored`, `renewal_certificate`): the texts `::restore(` and `Snapshot {` are refused under `src/http/` (D3 check 9).
 
 ### D12. Test conventions
 
@@ -1842,6 +2235,7 @@ Formatting: `submitted_at`/`reviewed_at` = `Timestamp::to_string()` (RFC 3339 UT
 | domain | `#[cfg(test)] mod tests` at the bottom of each domain file | `#[test]` | no | `cargo test --lib domain::` |
 | application | `#[cfg(test)] mod tests` at the bottom of each use-case file, fakes in `application/<ctx>/fakes.rs` | `#[tokio::test]` | no | `cargo test --lib application::` |
 | http (pure parts) | `#[cfg(test)] mod tests` in `src/http/errors.rs`, `src/http/resources/*.rs`, `src/http/handlers/admin/shop_review_certificates.rs` | `#[test]` | no | `cargo test --lib http::` |
+| infrastructure (pure parts) | `#[cfg(test)] mod tests` in `src/infrastructure/identity/api_token_guard.rs` | `#[test]` | no | `cargo test --lib infrastructure::` |
 | seeder gate | `#[cfg(test)] mod tests` in `database/seeders/mod.rs` | `#[test]` | no | `cargo test --lib seeders` |
 | architecture | `be/tests/architecture.rs` | `#[test]` | no | `cargo test --test architecture` |
 | adapters | `be/tests/adapters.rs` (adapters called directly) | `#[laravel::test]` with `app: Application` | yes | `cargo test --test adapters` |
@@ -1854,18 +2248,31 @@ Formatting: `submitted_at`/`reviewed_at` = `Timestamp::to_string()` (RFC 3339 UT
   - `FakeHasher`: `hash` → `format!("hashed:{plain}")`; `verify(plain, Some(h))` → `h == format!("hashed:{plain}")`; `None` → `false`.
   - `InMemoryTokens` (`Default`): `issue` → `format!("token-{n}")`; `revoke` removes it; `pub fn holds(&self, token: &str) -> bool`.
 - `application/shop/fakes.rs`:
-  - `InMemoryShops` (`Default`): `insert` returns `Err(InsertError::Duplicate)` when a shop of that owner is stored, else stores `Shop::restore(..)` with `ShopId(n + 1)`, status `Pending`, no reason, no review fields, version `0`. `save` returns `Err(SaveError::Stale)` when no shop with that id is stored or the stored version differs from `shop.version()`; else it stores and returns `Shop::restore(snapshot)` where `snapshot = shop.snapshot()` with `version + 1`. Builders: `pub fn with(shop: Shop) -> Self`; `pub fn fail_writes(self) -> Self` (afterwards `insert` returns `Err(InsertError::Port(PortError::new("write failed")))` and `save` returns `Err(SaveError::Port(PortError::new("write failed")))`, reads keep working); `pub fn hiding_reads(self) -> Self` (afterwards `find_by_owner` returns `Ok(None)`); `pub fn concurrently_modified(self) -> Self` (afterwards every `find_by_id` / `find_by_owner` that returns a shop increments the stored copy's version right after reading, as if another request saved in between). `pub fn all(&self) -> Vec<Shop>`.
-  - `InMemoryCertificateFiles` (`Default`; `pub fn with(path: &str, bytes: &[u8]) -> Self`): `put` stores under `format!("shop-certificates/file-{n}.{extension}")`; `pub fn paths(&self) -> Vec<String>` sorted.
-  - `FixedClock { pub now: jiff::Timestamp, pub today: jiff::civil::Date }` with `pub fn at_test_time() -> Self` (now `2026-12-07T03:00:00Z`, today 2026-12-07).
+  - `InMemoryShops` (`Default`): `insert` returns `Err(InsertError::Duplicate)` when a shop of that owner is stored, else stores `Shop::restore(..)` with `ShopId(n + 1)`, status `Pending`, no renewal, no reason, no review fields, version `0`. `save` returns `Err(SaveError::Stale)` when no shop with that id is stored or the stored version differs from `shop.version()`; else it stores and returns `Shop::restore(snapshot)` where `snapshot = shop.snapshot()` with `version + 1`. Builders: `pub fn with(shop: Shop) -> Self`; `pub fn fail_writes(self) -> Self` (afterwards `insert` returns `Err(InsertError::Port(PortError::new("write failed")))` and `save` returns `Err(SaveError::Port(PortError::new("write failed")))`, reads keep working); `pub fn hiding_reads(self) -> Self` (afterwards `find_by_owner` returns `Ok(None)`); `pub fn concurrently_modified(self) -> Self` (afterwards every `find_by_id` / `find_by_owner` that returns a shop increments the stored copy's version right after reading, as if another request saved in between). `pub fn all(&self) -> Vec<Shop>`.
+  - `InMemoryCertificateFiles` (`Default`; `pub fn with(path: &str, bytes: &[u8]) -> Self`, and `pub fn and(self, path: &str, bytes: &[u8]) -> Self` to hold a second file): `put` stores under `format!("shop-certificates/file-{n}.{extension}")`; `pub fn paths(&self) -> Vec<String>` sorted.
+  - `FixedClock { pub now: jiff::Timestamp, pub today: jiff::civil::Date }` with `pub fn at_test_time() -> Self` (now `2026-12-07T03:00:00Z`, today 2026-12-07; both built by parsing or by `jiff::civil::date(2026, 12, 7)`, never by reading a clock).
   - `StubShopReviewQueries`: `pub fn new(rows: Vec<PendingShopReview>) -> Self`, `pub fn seen_limit(&self) -> Option<u64>`; `pending` records the limit and returns clones of the rows.
-  - `pub fn sample_shop(id: u64, owner: u64, status: VerificationStatus, expires_on: jiff::civil::Date) -> Shop`: name "Bánh mì Cô Ba", address "12 Lê Lợi, Quận 1", point (10.7769, 106.7009), hours "06:30"–"21:30", no phone, certificate number "0412/2025", file path "shop-certificates/old.png", content type "image/png", `submitted_at` `2026-12-01T00:00:00Z`, version `0`; for `Rejected` a `rejection_reason` "Ảnh giấy chứng nhận bị mờ"; for `Verified` and `Rejected` a `reviewed_at` and `reviewed_by`.
+  - `pub fn sample_shop(id: u64, owner: u64, status: VerificationStatus, expires_on: jiff::civil::Date) -> Shop`: name "Bánh mì Cô Ba", address "12 Lê Lợi, Quận 1", point (10.7769, 106.7009), hours "06:30"–"21:30", no phone, certificate number "0412/2025", file path "shop-certificates/old.png", content type "image/png", no renewal, `submitted_at` `2026-12-01T00:00:00Z`, version `0`; for `Rejected` a `rejection_reason` "Ảnh giấy chứng nhận bị mờ"; for `Verified` and `Rejected` a `reviewed_at` (`2026-12-02T00:00:00Z`) and `reviewed_by` (`AccountId(99)`).
+  - `pub fn renewal_certificate(expires_on: jiff::civil::Date) -> FoodSafetyCertificate`: `FoodSafetyCertificate::restore` with number "0999/2026", the given expiry, file path "shop-certificates/renewal.png", content type "image/png".
+  - `pub fn restored(shop: &Shop, change: impl FnOnce(&mut ShopSnapshot)) -> Shop`: takes `shop.snapshot()`, applies `change`, returns `Shop::restore(..)`. It is how a test outside `fakes.rs` gets a shop in a state `sample_shop` does not offer, for example a verified shop with a waiting renewal: `restored(&sample_shop(1, 7, VerificationStatus::Verified, valid), |shop| shop.renewal = Some(renewal_certificate(valid)))`.
+
+  Use-case tests (`src/application/shop/*.rs`) and resource tests (`src/http/resources/*.rs`) build shops and certificates **only** through `sample_shop`, `renewal_certificate` and `restored`; they never write `Shop::restore(`, `FoodSafetyCertificate::restore(` or `ShopSnapshot { .. }` themselves, because the scan refuses those texts outside `fakes.rs` (D3 check 9). Domain tests (`src/domain/`) may use `restore` directly.
 
 **Feature-test fixtures** — `be/tests/support/mod.rs`, included with `mod support;`. This is the single definition; `tasks.md` refers to it:
 
 ```rust
 #![allow(dead_code)]
 
+use app::domain::identity::AccountId;
+use app::domain::shop::{CertificateDetails, FoodSafetyCertificate, GeoPoint, NewShop, OpeningHours, ShopProfile};
+use app::models::{ShopDocumentRecord, ShopRecord, User};
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::time::civil::Date;
+use serde_json::json;
+
 pub const FIXTURE_FILE: &str = "shop-certificates/fixture.png";
+pub const RENEWAL_FILE: &str = "shop-certificates/renewal.png";
 
 pub async fn buyer() -> laravel::Result<User>;        // User::factory().create().await
 pub async fn shop_owner() -> laravel::Result<User>;   // User::factory().shop_owner().create().await
@@ -1875,28 +2282,81 @@ pub fn valid_until() -> Date;                         // 2099-12-31
 pub fn expired_on() -> Date;                          // 2000-01-01
 pub fn today() -> laravel::Result<Date>;              // laravel::now().in_tz("Asia/Ho_Chi_Minh")?.date()
 
-/// Creates a shop row and its document row with `create!`. It writes no file.
+/// Creates a shop row and its `current` document row with `create!`. It writes no file.
 pub async fn shop_for(owner: &User, status: &str, certificate_expires_on: Date) -> laravel::Result<ShopRecord>;
+/// Gives a verified shop row a waiting renewal: a `renewal` document row and `awaiting_review = true`. It writes no file.
+pub async fn renewal_for(shop: &ShopRecord, certificate_expires_on: Date) -> laravel::Result<()>;
+/// A valid submission for the adapter tests, built with the domain constructors.
+pub fn new_shop(owner: AccountId) -> NewShop;
 
 pub fn shop_form() -> Vec<(&'static str, String)>;
 pub fn shop_form_with(overrides: &[(&'static str, &str)]) -> Vec<(&'static str, String)>;
 pub fn shop_form_without(key: &str) -> Vec<(&'static str, String)>;
 pub fn certificate_form() -> Vec<(&'static str, String)>;
 pub fn shop_profile_json() -> serde_json::Value;
+pub fn shop_profile_json_with(overrides: &[(&str, serde_json::Value)]) -> serde_json::Value;
 pub fn registration(email: &str, role: &str) -> serde_json::Value;
 pub fn png_of(bytes: usize) -> Vec<u8>;
 ```
 
-- `shop_for`: `ShopRecord` with `owner_id`, name "Bánh mì Cô Ba", address "12 Lê Lợi, Quận 1", latitude 10.7769, longitude 106.7009, `opens_at` `jiff::civil::time(6, 30, 0, 0)`, `closes_at` `jiff::civil::time(21, 30, 0, 0)`, `verification_status: status`, `submitted_at: laravel::now().timestamp()`, `rejection_reason` `Some("Ảnh giấy chứng nhận bị mờ")` exactly when `status` is "rejected" (the CHECK constraint requires it exactly then) and `None` otherwise, `reviewed_at` `Some(laravel::now().timestamp())` exactly when `status` is not "pending". `ShopDocumentRecord` with `shop_id`, number "0412/2025", the given expiry, `file_path: FIXTURE_FILE`, `content_type` "image/png". The shop's version is `0`. A test that needs the file to exist writes it itself: `disk.put(support::FIXTURE_FILE, b"old".to_vec()).await?`.
+The `use` block above is the file's complete import list. When the compiler reports one of its imports as unused, or a name as unresolved, the executor removes or adds exactly that import and nothing else; the same holds for the `use` blocks of the test files listed below.
+
+- `shop_for`: `ShopRecord` with `owner_id`, name "Bánh mì Cô Ba", address "12 Lê Lợi, Quận 1", latitude 10.7769, longitude 106.7009, `opens_at` `jiff::civil::time(6, 30, 0, 0)`, `closes_at` `jiff::civil::time(21, 30, 0, 0)`, `verification_status: status`, `awaiting_review: status == "pending"`, `submitted_at: laravel::now().timestamp()`, `rejection_reason` `Some("Ảnh giấy chứng nhận bị mờ")` exactly when `status` is "rejected" and `None` otherwise, `reviewed_at` `Some(laravel::now().timestamp())` exactly when `status` is not "pending". `ShopDocumentRecord` with `shop_id`, `slot: "current"`, number "0412/2025", the given expiry, `file_path: FIXTURE_FILE`, `content_type` "image/png". The shop's version is `0`. A test that needs the file to exist writes it itself: `disk.put(support::FIXTURE_FILE, b"old".to_vec()).await?`.
+- `renewal_for`: `create!(ShopDocumentRecord { shop_id: shop.id, slot: "renewal", certificate_number: "0999/2026", expires_on: certificate_expires_on, file_path: RENEWAL_FILE, content_type: "image/png" })`, then `update!(ShopRecord::query().filter(ShopRecord::id.eq(shop.id)) { awaiting_review: true, submitted_at: laravel::now().timestamp() })`. It is called only for a shop created with status "verified"; the version stays `0`. A test that needs the renewal's file writes it itself: `disk.put(support::RENEWAL_FILE, b"new".to_vec()).await?`.
+- `new_shop` (the complete body):
+
+```rust
+pub fn new_shop(owner: AccountId) -> NewShop {
+    let location = GeoPoint::new(10.7769, 106.7009).expect("a valid point");
+    let hours = OpeningHours::parse("06:30", "21:30").expect("valid opening hours");
+    let profile =
+        ShopProfile::new("Bánh mì Cô Ba", "12 Lê Lợi, Quận 1", location, hours, None).expect("a valid profile");
+    let details = CertificateDetails::new("0412/2025", valid_until(), expired_on()).expect("a valid certificate");
+    let certificate =
+        FoodSafetyCertificate::new(details, "shop-certificates/a.png".to_owned(), "image/png".to_owned());
+
+    NewShop { owner, profile, certificate, submitted_at: laravel::now().timestamp() }
+}
+```
+
 - `shop_form`: `name` "Bánh mì Cô Ba", `address` "12 Lê Lợi, Quận 1", `latitude` "10.7769", `longitude` "106.7009", `opens_at` "06:30", `closes_at` "21:30", `phone` "0901234567", `certificate_number` "0412/2025", `certificate_expires_on` "2099-12-31". `shop_form_with` replaces the value of each named key; `shop_form_without` drops one key.
 - `certificate_form`: `certificate_number` "0999/2026", `certificate_expires_on` "2099-12-31".
-- `shop_profile_json`: the seven profile fields with the values of `shop_form`, latitude and longitude as JSON numbers.
+- `shop_profile_json`: the seven profile fields with the values of `shop_form`, latitude and longitude as JSON numbers. Its `name`, `address`, `latitude` and `longitude` equal what `shop_for` stores, so sending it unchanged to a shop created by `shop_for` changes only `phone` (from null to "0901234567"). `shop_profile_json_with` replaces the value of each named key.
 - `registration`: `name` "Lan", the given `email` and `role`, `password` and `password_confirmation` "matkhau123".
 - `png_of(bytes)`: the eight PNG signature bytes `[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]` followed by zero bytes, `bytes` long in total — the framework detects it as `image/png` from the signature, so it tests the size rule alone.
 
-Conventions for feature tests: requests authenticate with `.acting_as(&user)` except where the token itself is under test (`.token(..)`); every request that is expected to answer `401` also sends `.header("accept", "application/json")`; uploads use `Attachment::fake_image(..)` (a valid PNG) for accepted files and `Attachment::fake(..)` (zero bytes) for a file of unsupported type, with `use laravel::http::client::Attachment;`; every test that uploads or downloads starts with `let disk = laravel::storage::fake("local")?;`; time-dependent tests use `app.freeze_time()` and `app.travel(..)`; database assertions are `app.assert_database_has(..).await` and its siblings; the fake disk's `disk.assert_exists(..).await` and `disk.assert_missing(..).await` are async as well and assert nothing unless awaited. Never assert fixed ids.
+**`use` blocks of the feature-test files** (review finding F2). `laravel::testing::prelude::*` re-exports the application prelude (`ToSpan` for `31.days()` and `2.minutes()` included), the request and response traits, `InteractsWithDatabase` (the trait that carries `assert_database_has`, `assert_database_missing`, `assert_database_count`) and `json!` (`laravel-rust-0.2.0\src\testing\prelude.rs:19-24`). Once its last task is done, each file starts with exactly these lines (`tests/auth.rs` is written by three tasks and gains an import with the first test that needs it):
 
-**`be/tests/api.rs`** holds the cross-cutting tests: the original version test, the JSON error envelope (unknown route, `Accept: text/html`, `401`), the order of checks, and the port-swap test. The failing repository lives only there — a feature test cannot see `#[cfg(test)]` items of the library:
+| File | Lines |
+|---|---|
+| `tests/adapters.rs` | `mod support;` · `use app::application::identity::{AccountRepository, PasswordHasher};` · `use app::application::shared::{InsertError, SaveError};` · `use app::application::shop::ShopRepository;` · `use app::domain::identity::{AccountId, AccountName, EmailAddress, NewAccount, Role};` · `use app::domain::shop::{CertificateDetails, FoodSafetyCertificate, ShopId, ShopProfile};` · `use app::infrastructure::identity::account_repository::DbAccountRepository;` · `use app::infrastructure::identity::password_hasher::BcryptPasswordHasher;` · `use app::infrastructure::shop::shop_repository::DbShopRepository;` · `use app::models::{ShopRecord, User};` · `use laravel::model::{create, update};` · `use laravel::testing::prelude::*;` |
+| `tests/api.rs` | `mod support;` · `use std::sync::Arc;` · `use app::application::shared::{InsertError, PortError, SaveError};` · `use app::application::shop::ShopRepository;` · `use app::domain::identity::AccountId;` · `use app::domain::shop::{NewShop, Shop, ShopId};` · `use async_trait::async_trait;` · `use laravel::http::client::Attachment;` · `use laravel::testing::prelude::*;` |
+| `tests/auth.rs` | `mod support;` · `use app::models::User;` · `use laravel::model::create;` · `use laravel::testing::prelude::*;` · `use sha2::{Digest, Sha256};` |
+| `tests/shop_profile.rs` | `mod support;` · `use app::models::ShopDocumentRecord;` · `use laravel::http::client::Attachment;` · `use laravel::testing::prelude::*;` |
+| `tests/shop_verification.rs` | `mod support;` · `use app::models::User;` · `use laravel::http::client::Attachment;` · `use laravel::testing::prelude::*;` |
+
+Conventions for feature tests: requests authenticate with `.acting_as(&user)` except where the token itself is under test (`.token(..)`); every request that is expected to answer `401` also sends `.header("accept", "application/json")`; uploads use `Attachment::fake_image(..)` (a valid PNG) for accepted files and `Attachment::fake(..)` (zero bytes) for a file of unsupported type; every test that uploads or downloads starts with `let disk = laravel::storage::fake("local")?;`; time-dependent tests use `app.freeze_time()` and `app.travel(..)`; database assertions are `app.assert_database_has(..).await` and its siblings; the fake disk's `disk.assert_exists(..).await` and `disk.assert_missing(..).await` are async as well and assert nothing unless awaited. Never assert fixed ids. Further conventions of this round:
+
+- A response header is read with `response.header("x-shop-version")` (`Option<&str>`, `laravel-rust-0.2.0\src\testing\response.rs:117`) or asserted with `response.assert_header(name, value)` (`:658`); a request header is set with `.header(name, value)` (`…\testing\request.rs:195`).
+- The guard refuses a bearer text that is not 64 ASCII letters or digits before any look-up (D8). The test of an unknown token therefore sends a well-formed one that was never issued, `"z".repeat(64)`, and a second test sends the malformed text "not-a-real-token"; with only the malformed text the "unknown token" case would pass without the look-up ever running. No test of this change stores a token row by hand (expiry is tested with `app.travel(..)`); a later test that does must use a plain token of 64 ASCII letters or digits and `token_hash: hex::encode(Sha256::digest(plain.as_bytes()))`.
+- The per-e-mail limit (five log-in attempts per minute for one address) is shared by every request of one test. A test that logs in more than five times uses a different e-mail address per request (`format!("user{index}@example.com")`) unless the e-mail limit itself is under test.
+- A "database assertion" is the way to observe what no endpoint returns (`reviewed_by`, the `awaiting_review` flag, the number of document rows, the version of a shop that is not in the queue); the spec scenarios that need one say so. A boolean column is asserted by reading the record (`ShopRecord::find(id).await?` and its `awaiting_review` field), not through `json!` in `assert_database_has`: how that assertion compares a JSON boolean was not verified.
+- Rate-limit counters live in the in-memory cache of the test's own application and never leak between tests; test requests come from `127.0.0.1` (`<fw-docs>\rate-limiting.md:316-345`). The users a factory creates have lowercase ASCII e-mail addresses (`laravel-rust-database-0.2.0\src\model\faker.rs:185-194`, `:540-545`), so `users_email_lowercase_check` never refuses a factory user.
+- The seeder tests use two application factories, the form of `<fw-docs>\configuration.md:259-279`:
+
+```rust
+fn app_with_admin_password() -> Application {
+    app::testing::configure().with_env("SEED_ADMIN_PASSWORD", "seed-admin-secret").create()
+}
+
+fn app_without_admin_password() -> Application {
+    app::testing::configure().with_env("SEED_ADMIN_PASSWORD", "").create()
+}
+```
+
+  and are declared `#[laravel::test(app = app_with_admin_password)]` / `#[laravel::test(app = app_without_admin_password)]`; the second factory sets the variable to the empty text so the test does not depend on the developer's own environment (an empty value reads as "not set", `laravel-rust-core-0.2.0\src\config\env.rs:107-125`).
+
+**`be/tests/api.rs`** holds the cross-cutting tests (eleven): the original version test, the JSON error envelope (unknown route, `Accept: text/html`, `401`), the order of checks including the three step-2 / step-5 boundary cases, and the port-swap test. The failing repository lives only there — a feature test cannot see `#[cfg(test)]` items of the library:
 
 ```rust
 struct FailingShops;
@@ -1916,11 +2376,33 @@ fn app_without_debug() -> Application {
 
 The port-swap test is `#[laravel::test(app = app_without_debug)]` (`<fw-docs>\testing.md:155-168`): the default test application runs with `APP_DEBUG=true`, so the "Server Error" message can only be observed with this override.
 
-**`be/tests/adapters.rs`** calls adapters directly inside an application (unit structs are constructed in place: `DbShopRepository.save(&shop).await`). It covers what a single HTTP request cannot show: a duplicate insert, a stale save, and the over-long password in `verify`.
+**`be/tests/adapters.rs`** (seven tests) calls adapters directly inside an application (unit structs are constructed in place: `DbShopRepository.save(&shop).await`). It covers what a single HTTP request cannot show: a duplicate insert of an account and of a shop, a stale save, the over-long password in `verify`, the round trip of a waiting renewal through `save` and `find_by_id`, and two CHECK constraints (`users_email_lowercase_check`, `shops_rejection_reason_check`). A statement that is expected to fail is wrapped in `laravel::db::transaction(async |_| { .. }).await` so that it rolls back to a savepoint and does not abort the test's own transaction (`<fw-docs>\database.md:771`); the test asserts `is_err()` on the result.
+
+**Test totals** (the figures every task's Verify and the final gate use):
+
+| Target | Tests | Made of |
+|---|---|---|
+| `cargo test --test architecture` | 39 | D3 table |
+| `cargo test --lib domain::` | 59 | identity 10; shop value objects 23; shop aggregate 26 |
+| `cargo test --lib application::` | 102 | shared 4; identity 22; shop 76 |
+| `cargo test --lib http::` | 5 | errors 1; resources 3; download handler 1 |
+| `cargo test --lib infrastructure::` | 1 | token shape |
+| `cargo test --lib seeders` | 1 | seeder gate |
+| `cargo test --lib` | 168 | the five rows above |
+| `cargo test --test adapters` | 7 | |
+| `cargo test --test api` | 11 | |
+| `cargo test --test auth` | 44 | registration 14; log in, tokens, log out, current account 19; roles, seeder, throttles 11 |
+| `cargo test --test shop_profile` | 64 | submission 28; view and update 20; replacement and confidentiality 16 |
+| `cargo test --test shop_verification` | 58 | queue and download 23; approval and version binding 16; rejection and selling rule 19 |
+| `cargo test` | 391 | 168 + 39 + 7 + 11 + 44 + 64 + 58 |
 
 ### D13. Dependencies and toolchain
 
 `be/Cargo.toml` `[dependencies]` gains, in alphabetical position: `async-trait = "0.1"`, `hex = "0.4"`, `jiff = "1"`, `sha2 = "0.11"`; the `tokio` line becomes `tokio = { version = "1", features = ["fs", "io-util", "macros", "rt"] }`. Line 13 (`laravel-rust`, quoted in Context) and every other line stay unchanged. `jiff = "1"` resolves to the `1.1.0` the framework already uses, so `jiff::Timestamp` and `laravel::time::Timestamp` are one type. No other crate is added. After this change the dependency list is exactly the eleven packages of the `DEPENDENCIES` table in D3.
+
+**Churn note for `jiff`** (review finding C11). The domain names `jiff` directly so that it does not name the framework. That only works while the application's `jiff` major equals the framework's: when a `laravel-rust` upgrade moves to a `jiff` 2.x, `jiff = "1"` in `be/Cargo.toml` must move with it in the same commit, or `jiff::Timestamp` and `laravel::time::Timestamp` become two types and every adapter stops compiling. The compiler reports it immediately; the upgrade checklist (`upgrading-laravel-rust` skill) does not mention it, so it is recorded here and in Risks.
+
+Apart from `Cargo.toml`, the only file outside the four layers, `routes/`, `database/`, `tests/` and `AGENTS.md` that this change edits is `be/src/config/cors.rs` (one import, one field, D11).
 
 `cargo` and `laravel` are not on `PATH` on this machine; every shell session starts with
 `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.laravel\bin;$env:PATH"` (PowerShell), working directory `be/`.
@@ -1932,16 +2414,17 @@ The file keeps its title, its first paragraph and the "Commands" list (plus one 
 Project Layout (replaces lines 7-16):
 
 ```markdown
-- `src/domain/<context>/` — Entities, value objects and business rules. Pure Rust: `std`, `jiff`, `thiserror` only.
+- `src/domain/<context>/` — Entities, value objects and business rules. Pure Rust: `std`, `jiff`, `thiserror` only; no clock, file, network, environment or process access.
 - `src/application/<context>/` — Use cases (one `pub async fn` per file), ports (traits in `ports.rs`), application errors. `src/application/shared/` holds `Actor`, `Clock`, `ErrorKind`, `PortError`, `InsertError`, `SaveError`.
 - `src/infrastructure/<context>/` — Adapters that implement ports with the framework: repositories, hashing, token storage, file storage, the request guard.
 - `src/models/` — Persistence records (`#[model]`) and their factories. Infrastructure only; never returned from handlers.
 - `src/http/handlers/` — Request handlers organized by resource. They validate transport input, call one use case, and return a resource. `src/http/handlers/admin/` groups the endpoints for the admin role.
 - `src/http/resources/` — Serializable response shapes built from domain values.
-- `src/http/errors.rs` — `api_error`, the single mapping from application errors to HTTP responses.
+- `src/http/errors.rs` — `api_error`, the single mapping from application errors to HTTP responses. `src/http/throttles.rs` — rate limits that need request data (the per-e-mail log-in limit).
 - `src/http/middleware/` — Application middleware.
+- `src/console/`, `src/events/`, `src/listeners/` — Entry points like `src/http/`: commands, schedules and listeners translate a trigger into use-case calls and follow the rules of the `http` layer.
 - `src/routes/` and `src/app.rs` — Composition root: URLs, guard, throttling, application configuration.
-- `src/config/`, `src/console/`, `src/events/`, `src/listeners/` — As generated by the framework.
+- `src/config/` — Application configuration structs.
 - `database/migrations/` — Forward-only migrations. `database/seeders/` — Seeders.
 - `tests/` — HTTP feature tests (`#[laravel::test]`), `tests/adapters.rs` (adapters called directly), `tests/architecture.rs` (dependency rule), `tests/support/` (fixtures).
 ```
@@ -1957,10 +2440,12 @@ Conventions (replaces lines 28-32):
 ```markdown
 - Check the installed framework docs first. Never guess Laravel for Rust APIs from Laravel PHP or other Rust frameworks—use the `writing-laravel-rust-apps` skill to locate and read the exact Markdown docs for the installed `laravel-rust` version.
 - Check sibling files before adding new code and match the application's existing patterns; the `shop` context is the reference slice. Be disciplined about creating new folders, and group small sets of events or listeners together rather than splitting every type into its own file.
-- The backend is Clean/Hexagonal in four layers. Dependencies point inward: `http → application → domain` and `infrastructure → application → domain`. Each layer may reference only what `tests/architecture.rs` allows (check with `cargo test --test architecture`): `src/domain` only `crate::domain`, `std`, `jiff`, `thiserror`; `src/application` in addition `crate::application`, `async_trait`, `tokio`; `src/http` no `crate::infrastructure`, no framework database or model API, and no persistence record other than `crate::models::User`; `src/infrastructure` and `src/models` no `crate::http` or `crate::routes`. A new dependency in `Cargo.toml` and a new context are registered in the tables of that test.
+- The backend is Clean/Hexagonal in four layers. Dependencies point inward: `http → application → domain` and `infrastructure → application → domain`. `src/console`, `src/events` and `src/listeners` are entry points and follow the rules of `src/http`. Each layer may reference only what `tests/architecture.rs` allows (check with `cargo test --test architecture`): `src/domain` only `crate::domain`, `std`, `jiff`, `thiserror`; `src/application` in addition `crate::application`, `async_trait`, `tokio`; `src/http` and the entry points no `crate::infrastructure`, no framework database or model API (`laravel::db`, `laravel::model`), and no persistence record other than `crate::models::User`; `src/infrastructure` and `src/models` no `crate::http` or `crate::routes`. No layer uses `crate as`, `#[path]` or `include!`. A new dependency in `Cargo.toml` and a new context are registered in the tables of that test.
+- Domain and application code is pure: it never reads the clock (`::now(`), the file system, the network, the environment or processes; time comes from the `Clock` port or as an argument. An aggregate is rebuilt from stored state (`::restore(`, `…Snapshot { .. }`) only by adapters, by domain code and by the test fakes in `fakes.rs`; use cases and handlers obtain aggregates from ports.
+- Between contexts there is one rule. Context X may use context Y only when the Bounded Contexts table lists Y for X, and then: `domain/X` may use `crate::domain::Y`; `application/X` may use `crate::domain::Y` and `crate::application::Y` (its use cases and ports); `infrastructure/X` may use `crate::domain::Y` and `crate::application::Y`, never `crate::infrastructure::Y`. A write to another context's data is a call to that context's use case.
 - Every bounded context reaches persistence and other I/O through ports: `#[async_trait]` traits in `src/application/<context>/ports.rs`, implemented by adapters in `src/infrastructure/<context>/` and registered with `#[singleton(as = dyn Port)]`. Handlers receive ports as `Inject<dyn Port>` and pass `&*port` to the use case. An adapter may read, never write, the records of the contexts its context may depend on.
-- A use case is one `pub async fn` in its own file: ports first, then `actor: &Actor`, then an input struct. It checks in this order: the actor's role, existence, state, then business rules; it returns `Result<_, <Context>Error>` and writes one aggregate through one repository call.
-- Aggregates carry a `version`. `insert` reports a unique-constraint violation as `InsertError::Duplicate`; `save` writes only when the stored version equals the loaded one and reports `SaveError::Stale` otherwise. Both become `409` or `422` through the context's error, never `500`.
+- A use case is one `pub async fn` in its own file: ports first, then `actor: &Actor`, then an input struct. It checks in this order: the actor's role, existence, state, then business rules; it returns `Result<_, <Context>Error>`.
+- Concurrency. (1) Aggregates edited by people carry a `version`: `insert` reports a unique-constraint violation as `InsertError::Duplicate`; `save` writes only when the stored version equals the loaded one and reports `SaveError::Stale` otherwise; both become `409` or `422` through the context's error, never `500`. `version` is for conflicts between human edits. (2) For a contended counter (portions of a listing), the port exposes an atomic conditional command such as `take_portions(listing, count) -> Result<_, SoldOut>`, implemented by one guarded `UPDATE` or a row lock (`lock_for_update`); do not load, change and save the whole aggregate for it. (3) A use case that must commit writes to two aggregates together wraps them in the unit-of-work port of `src/application/shared/` (`atomically(unit, async { .. })`), whose adapter runs them in one `laravel::db::transaction`; a repository method that opens its own transaction becomes a savepoint inside it.
 - Business rules live in domain constructors and methods and return `<Context>RuleViolation`. The context's application error maps each violation to an `ErrorKind` (`Invalid { field }`, `Forbidden`, `NotFound`, `Conflict`, `Unexpected`); handlers convert with `.map_err(api_error)?`.
 - Input structs (`#[laravel::input]`, `#[validate(anyone)]`) check presence, type and coarse size only. Do not use `fills = Model`, `unique(Model::column)`, `exists(..)`, `#[policy]` structs, route model binding or `#[derive(Status)]` outside `src/infrastructure/`. Authorization is a role check inside each use case. Do not register a login page (`#[laravel::auth::page(login)]`): API guests must get `401`.
 - Keep handlers lean and resource-oriented, using the CRUD actions of an API (`index`, `show`, `store`, `update`, `destroy`). When an operation doesn't fit those verbs, create a focused sub-resource handler module rather than adding custom verb functions to an existing resource.
@@ -1968,13 +2453,14 @@ Conventions (replaces lines 28-32):
 - Write expressive, direct, idiomatic Rust with clear domain names and short cohesive functions. Add a port only for I/O a use case needs; do not wrap pure domain logic in traits. Use comments sparingly—only for a non-obvious *why*, never to narrate what the code does.
 - Test each layer at its level: domain rules with `#[test]` next to the code, use cases with `#[tokio::test]` and the in-memory fakes in `src/application/<context>/fakes.rs`, adapters and handlers with HTTP feature tests in `tests/` (`acting_as`, `storage::fake`, `app.travel`) and subsystem fakes (`queue::fake`, `mail::fake`, etc.). Test jobs, listeners, and scheduled logic directly in their own test files. Verify changes with real tests rather than throwaway scripts, and do not test framework behavior itself.
 - To add a context: create `src/domain/<context>/`, `src/application/<context>/` and `src/infrastructure/<context>/`, copy the shape of the `shop` context (the reference slice), add handlers, resources, routes, migrations and tests, then run `cargo test` and `cargo clippy --all-targets`.
+- To add a read-model context: a context that owns no data and only answers queries over other contexts' data (dashboards, reports) has no `src/domain/<context>/`. Create `src/application/<context>/` with query ports in `ports.rs` that return plain structs and one use case per query, and `src/infrastructure/<context>/` with adapters that may read the records of every context its row allows, with joins and aggregate SQL; it never writes. Then add handlers, resources, routes and tests, and run `cargo test` and `cargo clippy --all-targets`.
 ```
 
 What the replacement keeps and drops from the old Conventions, on purpose: kept — "check sibling files", "group small sets of events or listeners", "subsystem fakes", "test jobs, listeners, and scheduled logic directly", "never to narrate what the code does". Dropped — "keep a model's factory and policy in the same file as the model" (policies are not used; the factory half is kept for records), "no speculative repositories or abstract wrappers" (replaced by the port rule), and the actions `create` and `edit` in the verb list (they render HTML forms; this API has none).
 
 New sections, inserted between "Conventions" and "Skills":
 
-- `## Bounded Contexts` — the three sentences "`identity` is the shared kernel: every context may use its `AccountId` and `Role`. Beyond that, a context may import the domain types of the contexts it may depend on, and nothing else from them. \"admin\" means two things: the `admin` context holds read models only, while `/api/admin` and `src/http/handlers/admin/` group endpoints by audience and their code belongs to the context that owns the data.", followed by the context table of D2 (columns Context, UI area, Responsibility, May depend on).
+- `## Bounded Contexts` — the three sentences "`identity` is the shared kernel: every context may use its `AccountId` and `Role`. Beyond that, a context may use only the contexts its row lists, by the one rule in Conventions. \"admin\" means two things: the `admin` context is a read-model context, while `/api/admin` and `src/http/handlers/admin/` group endpoints by audience and their code belongs to the context that owns the data.", followed by the context table of D2 (columns Context, UI area, Responsibility, May depend on), followed by the sentence "Cross-context read models have one owner each: the sales figures the forecast needs are read by `forecast` from `marketplace` and `reservation`; the reviews shown on a shop page are served by `feedback`; dashboards over several contexts belong to `admin`."
 - `## Glossary` — the glossary table of D2 (columns Identifier, Vietnamese UI term, Context, Note), followed by the sentence "\"Suất\" is used by the design for both the offer and the unit; in code the offer is always `Listing` and the unit is always `Portion`."
 
 Skills section — three changes, everything else unchanged:
@@ -1985,27 +2471,38 @@ Skills section — three changes, everything else unchanged:
 
 ## Risks / Trade-offs
 
-- [Boilerplate and slower feature work than the framework-native style] → accepted cost of the owner's decision (D1); mitigated by one copyable reference slice and uniform file naming.
-- [The dependency check is textual, not a compiler boundary] → it reads comments and strings too (a comment that mentions `laravel::` in `src/domain/` fails it, which is accepted), and it cannot see what a name resolves to: `use laravel::prelude::*` in `src/http/` brings model methods into scope, so a handler could call `User::find` without tripping the check. Handlers that query through `User` are caught by review, not by the test.
+- [Boilerplate and slower feature work than the framework-native style] → accepted cost of the owner's decision (D1: 9 files for a read endpoint against 5, 16 for a write endpoint against 6); mitigated by one copyable reference slice and uniform file naming.
+- [Schedule risk for one developer] → this change alone is 39 tasks before the first marketplace feature exists; the six remaining contexts each pay the per-endpoint cost of D1. If the thesis schedule slips, the contexts to simplify first are `feedback` and `admin` (read-mostly), not the layering of `reservation`, where the research question lives.
+- [The dependency check is textual, not a compiler boundary] → it is a convention check. What it still cannot see: an alias of an extern crate (`use laravel as fw;`, `use laravel::{self as fw};`) followed by `fw::db::…`; a glob import (`use laravel::prelude::*` in `src/http/` brings model methods into scope, so a handler can call `User::find` without tripping the check); a snapshot literal written without the space (`ShopSnapshot{`); a re-export chain (a module on a layer's list that re-exports a forbidden item); macros that expand to forbidden paths. These are caught by review, not by the test. The Cargo-workspace alternative of D1 would close most of them at the price stated there.
+- [The check reads comments and strings too, so it has false positives] → a comment such as "do not use serde here" in `src/domain/` trips check 4 only when it is written as a path (`serde::`); but "this crate as a whole" trips `crate as`, a doc link such as ``[`::std::fmt`]`` trips `leading ::`, the word `include!` in a comment trips check 6, and "call `Shop::restore(` only in adapters" in a use-case comment trips check 9. Accepted: reword the comment. Inside a nested `mod tests`, `super::super::` can trip check 3; write a `crate::` path.
 - [The bundled skills contradict `be/AGENTS.md`] → the Skills section says the Conventions win (D14); an agent that loads a skill and ignores that sentence will produce framework-native code, which `tests/architecture.rs` catches only where it crosses a layer.
 - [A non-owner's multipart body is parsed before the `403`] → by the locked order of checks, transport validation runs before the role check, so a buyer can make the server read up to 16 MB before being refused. Accepted; the endpoint is authenticated, and a per-route upload limit can be added later.
-- [The auth throttle counts per IP address] → clients behind one NAT (a campus network) share the bucket of 10 requests per minute and can lock each other out; per-account limits are deferred.
+- [The per-client throttle is keyed by the connection's address] → behind a reverse proxy every client shares the proxy's address, so all users share one bucket of 60 requests per minute until `trust_proxies` is configured in `be/src/app.rs` (`<fw-docs>\deployment.md:101`); this change does not touch `app.rs` (Owner action before deployment). Without a proxy, clients behind one NAT share the bucket; 60 per minute is the owner's value for a campus network.
+- [The per-e-mail log-in limit lets anyone lock a known address out of log in] → five wrong attempts per minute from anywhere block that address for the rest of the minute. Accepted for the thesis: the lock lasts at most one minute and existing tokens keep working.
 - [Registration reveals whether an e-mail address has an account] → `422` "The email has already been taken." is kept for usability; log in does not reveal it.
-- [No review history] → a decision overwrites the previous one, and a replaced certificate file is deleted; who rejected what and why is not kept after a resubmission. An append-only review table is deferred.
+- [Registration issues a token without verifying the e-mail address] → anyone can occupy an address they do not own (the real owner then cannot register) and act as a buyer or a pending shop owner under it. Accepted for this slice; e-mail verification is a later change, and a shop still needs an admin's approval before it can sell.
+- [`APP_DEBUG=true` in `be/.env.example` (line 4)] → in debug mode a `500` body carries the port error's text (SQL fragments, file paths). The spec only promises "Server Error" outside debug mode. Owner action: `APP_DEBUG=false` in every deployed environment.
+- [CORS allows any origin (`be/src/config/cors.rs:10`, `Allowed::Any`)] → acceptable only because the API uses bearer tokens and no cookies (`credentials: false`); a page on any origin that obtains a token can call the API and can now read `X-Shop-Version`. Owner action: restrict the origins to the Nuxt application's origin before deployment.
+- [PDF certificates are stored and served unmodified] → the download headers stop the browser from rendering the file in the API's origin; they do not protect the PDF reader an admin opens the file with. A malicious PDF is a risk for the admin's machine. Accepted; converting uploads to images or scanning them is deferred.
+- [No review history] → a decision overwrites the previous one, and a replaced or refused certificate file is deleted; who rejected what and why is not kept after a resubmission. An append-only review table is deferred.
+- [A renewal's consistency spans two tables] → "a verified shop has `awaiting_review = true` exactly when a `renewal` document row exists" cannot be a CHECK constraint; it holds because `DbShopRepository::save` writes both in one transaction. A manual SQL fix can break it; the queue would then list a shop whose `kind` cannot be derived, which the mapping reports as `500`.
+- [No admin path out of `verified`] → a shop whose approved certificate expires, or that turns out to be fraudulent, stays `verified` and may sell until the owner renews or someone edits the database. Recorded as an Open Question; the marketplace change must at least hide listings of shops whose approved certificate is expired.
 - [Expired tokens are never pruned] → rows accumulate in `personal_access_tokens`; a scheduled prune is deferred.
-- [A crash between `files.put` and `shops.insert`/`save` leaves an orphan file; a download that races a replacement can find its file already deleted and answer `500`] → clean-up runs on the error path; a periodic sweep is deferred; the admin reloads.
+- [Orphan certificate files] → a file is deleted only after the save that stops referring to it; a failed clean-up, a crash between `files.put` and the save, or a `Port` failure reported after `files.put` leaves a file that no row refers to (never the reverse: no row refers to a deleted file). A periodic sweep that deletes files without a document row is deferred. A download that races an approval can find its file already deleted and answer `500`; the admin reloads.
 - [`restrict_on_delete` on `shops.owner_id`] → a user who owns a shop cannot be deleted until an account-deletion feature decides what happens to the shop and its file.
+- [The lowercase migration can fail] → `UPDATE users SET email = lower(email)` violates the unique index when two existing rows differ only in letter case. No such data exists in development; on a database that has it the migration stops and the owner merges the accounts by hand.
 - [`local` disk is per instance] → fine for the thesis deployment; owner action before scaling out.
 - [Tokens are long-lived (30 days) bearer secrets without refresh or device list] → hashed at rest, revocable by log out; refresh/rotation deferred. The API must only be served over HTTPS (owner action).
 - [Log in answers `422` for wrong credentials, which the Nuxt client must treat as a form error] → documented in the spec; consistent with the framework.
-- [The framework is 0.2: an API named here may differ slightly at compile time] → every task names the doc section to follow; names, signatures of ports, routes, statuses and JSON shapes in this document are not negotiable, the exact framework call is whatever that doc section shows.
+- [`jiff` is named by the domain] → its major version must follow the framework's (D13).
+- [The framework is 0.2: an API named here may differ slightly at compile time] → every task names the doc section to follow; names, signatures of ports, routes, statuses and JSON shapes in this document are not negotiable, the exact framework call is whatever that doc section shows. Calls of this round that were read in the docs or the source but not compiled: the derived `Seeding` section and `with_env("SEED_ADMIN_PASSWORD", "")` reading as `None`; `rate_limit::attempt`; `HeaderName::from_static` in `cors.rs`; `table.boolean`; the raw statements in migrations 1 and 3; `ShopRecord::awaiting_review.eq(true)`; `jiff::tz::offset(7).to_datetime(..)`.
 - [Feature tests need PostgreSQL with `CREATE DATABASE` rights] → owner action; domain, application and architecture tests do not.
-- [Throttle state lives in the cache store (`database` in development)] → works with the scaffold's cache table; tests use the in-memory store.
+- [Throttle and rate-limit state lives in the cache store (`database` in development)] → works with the scaffold's cache table; tests use the in-memory store.
 
 ## Migration Plan
 
-1. Additive only: four forward-only migrations; existing `users` rows get `role = 'buyer'` from the column default, which satisfies the new CHECK constraint.
-2. Apply with `laravel migrate` (development: `laravel migrate:fresh --seed` to also get the admin account). Tests rebuild their databases automatically when sources change.
+1. Additive only: four forward-only migrations. Existing `users` rows get `role = 'buyer'` from the column default, which satisfies the new CHECK constraint, and their `email` is lowercased before `users_email_lowercase_check` is added.
+2. Apply with `laravel migrate` (development: `laravel migrate:fresh --seed`; the seeder creates "Test User" in the `local` and `testing` environments, and the admin account only when `SEED_ADMIN_PASSWORD` is set). Tests rebuild their databases automatically when sources change.
 3. Rollback: the framework has no down migrations. Before any real data exists, revert the commit and run `laravel migrate:fresh`. Afterwards, write a new forward migration.
 4. No deployed client exists, so the new endpoints and the convention change in `be/AGENTS.md` break nothing in production.
 
@@ -2013,8 +2510,8 @@ Skills section — three changes, everything else unchanged:
 
 None blocking. Recorded for the owner; the executor must not act on them:
 
-- How is the first admin account created in production? The seeder creates one only outside production; a console command or a manual insert is to be decided before deployment.
-- Should editing a `verified` shop's name or address send it back to review? This change keeps it `verified`.
-- Should the API also require the admin to have downloaded the certificate before approving? This change leaves it a UI rule.
+- How is the first admin account created in production? The seeder creates accounts only in `local` and `testing`; a console command or a manual insert is to be decided before deployment.
+- Is there an admin path out of `verified` (suspend a shop, revoke an approval, automatic handling of an approved certificate that expires)? This change builds none: a verified shop leaves that status only through its owner's own edit of name, address or location.
 - Should a rejection also notify the owner by e-mail? This change only exposes the reason on `GET /api/shop`.
 - Should confirming a pickup write a stock movement in `inventory`? The context map lets `inventory` stay independent of `reservation`; the inventory and reservation changes decide.
+- Should `domain` and `application` become workspace crates later (D1, "B with a Cargo workspace")? Not adopted now; the textual scan is the boundary. The move is mechanical once the scan's blind spots start to cost review time.
