@@ -8,6 +8,13 @@
 
 Đề cương chi tiết: [docs/de-cuong.md](docs/de-cuong.md).
 
+## Thiết kế (demo)
+
+- **Design system "Chợ thực phẩm dư"** — token màu sáng/tối, token chuyển động (`duration`, `easing`), 35 component và 30 icon, kèm các component trạng thái tải (Skeleton, Spinner, ProgressBar, Toast): https://claude.ai/artifact/TKy478im5dDpRJ41C4AgDe
+- **Canvas mockup "Chợ Dư"** — 50 artboard: giao diện người mua (điện thoại và web), chủ quán và quản trị, cùng các màn trạng thái (trống, lỗi, đang tải): https://claude.ai/artifact/XBC8BhKCBxAB5z8SFDwQXG
+
+> Hai link trên là artifact riêng tư trên claude.ai; người ngoài cần được chia sẻ quyền truy cập mới mở được.
+
 > **Trạng thái:** đang ở giai đoạn đầu. Backend mới có khung kiến trúc và endpoint `/api/version`; frontend mới có trang kiểm tra kết nối API. Các mô-đun nghiệp vụ được đặc tả trong [openspec/](openspec/) và sẽ triển khai dần.
 
 ## Cấu trúc thư mục
